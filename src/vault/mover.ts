@@ -12,13 +12,15 @@
  */
 
 import { promises as fs } from 'fs';
-import { dirname, join, basename, resolve } from 'path';
-import matter from 'gray-matter';
+import { dirname, basename } from 'path';
 import type { DatabaseHandle } from '../store/db.js';
 import { deleteEdgesBySource, countEdgesBySource, getEdgesBySource } from '../store/edges.js';
 import { deleteEmbedding } from '../store/embeddings.js';
 import { deleteNode, pruneOrphanStubs } from '../store/nodes.js';
 import { deleteSyncPath } from '../store/sync.js';
+import { readFrontmatter, setFrontmatterField } from './frontmatter.js';
+import { resolveVaultPath } from './paths.js';
+import { writeFileAtomic } from './fs-atomic.js';
 
 export interface MoveResult {
   /** Vault-relative source path. */
@@ -47,29 +49,42 @@ export interface DeleteResult {
  *   - Otherwise it's treated as a full relative file path; `.md` is
  *     appended if the extension is missing.
  *
- * Intermediate directories are created. This function does NOT touch the
- * index — callers should trigger a re-scan afterwards.
+ * Intermediate directories are created. Both paths must stay inside the
+ * vault, and an existing file at the destination is never overwritten.
+ * This function does NOT touch the index — callers should trigger a
+ * re-scan afterwards.
  */
 export async function moveNote(
   vaultPath: string,
   sourceRel: string,
   destinationRel: string,
 ): Promise<MoveResult> {
-  const absSource = join(vaultPath, sourceRel);
-  const resolvedSource = resolve(absSource);
+  const { abs: resolvedSource } = resolveVaultPath(vaultPath, sourceRel, 'source');
 
   // Refuse to proceed if the source is missing — plain rename would surface
   // a cryptic ENOENT.
-  await fs.stat(resolvedSource).catch(() => {
+  const sourceStat = await fs.stat(resolvedSource).catch(() => {
     throw new Error(`moveNote: source not found: ${sourceRel}`);
   });
 
-  const destRelNorm = normalizeDestination(destinationRel, sourceRel);
-  const absDest = join(vaultPath, destRelNorm);
-  const resolvedDest = resolve(absDest);
+  const { rel: destRelNorm, abs: resolvedDest } = resolveVaultPath(
+    vaultPath,
+    normalizeDestination(destinationRel, sourceRel),
+    'destination',
+    { creating: true },
+  );
 
   if (resolvedDest === resolvedSource) {
     return { oldPath: sourceRel, newPath: destRelNorm };
+  }
+
+  // `rename` silently replaces an existing file, so check first. The same
+  // file under a different case (`Note.md` → `note.md` on a case-insensitive
+  // disk) is a rename, not a clash.
+  // lstat, so a symlink at the destination (even a broken one) counts as there.
+  const existing = await fs.lstat(resolvedDest).catch(() => null);
+  if (existing && !(existing.ino === sourceStat.ino && existing.dev === sourceStat.dev)) {
+    throw new Error(`moveNote: ${destRelNorm} already exists; choose another destination or move that file first`);
   }
 
   await fs.mkdir(dirname(resolvedDest), { recursive: true });
@@ -99,30 +114,24 @@ async function syncTitleToFilename(
   newRel: string,
 ): Promise<void> {
   const raw = await fs.readFile(absDest, 'utf-8');
-  let parsed: matter.GrayMatterFile<string>;
-  try {
-    parsed = matter(raw);
-  } catch {
-    return;
-  }
-
-  const data = parsed.data as Record<string, unknown>;
-  if (typeof data.title !== 'string') return;
+  const title = readFrontmatter(raw).title;
+  if (typeof title !== 'string') return;
 
   const oldBase = basename(oldRel, '.md');
   const newBase = basename(newRel, '.md');
-  if (data.title !== oldBase) return;
+  if (title !== oldBase) return;
 
-  const nextData = { ...data, title: newBase };
-  const rewritten = matter.stringify(parsed.content, nextData);
-  await fs.writeFile(absDest, rewritten, 'utf-8');
+  // Edits only the `title:` line; every other property stays as written.
+  await writeFileAtomic(absDest, setFrontmatterField(raw, 'title', newBase));
 }
 
 /**
  * Normalise a caller-supplied destination into a vault-relative file path
- * ending in `.md`.
+ * ending in `.md`. Doesn't validate it — pass the result through
+ * `resolveVaultPath`. Shared by the move itself and `move_note`'s dry run so
+ * both agree on where a note would go.
  */
-function normalizeDestination(dest: string, sourceRel: string): string {
+export function normalizeDestination(dest: string, sourceRel: string): string {
   const sourceFile = basename(sourceRel);
 
   // Trailing slash => directory, keep source filename.
@@ -168,7 +177,7 @@ export async function deleteNote(
   fileRelPath: string,
   db: DatabaseHandle,
 ): Promise<DeleteResult> {
-  const abs = join(vaultPath, fileRelPath);
+  const abs = resolveVaultPath(vaultPath, fileRelPath, 'note').abs;
 
   // Capture edge count before we nuke the row.
   let edgeCount = 0;

@@ -26,8 +26,6 @@ let failWithCorrupt = false;
 let failWithNonCorrupt = false;
 // eslint-disable-next-line prefer-const
 let targetDim = 384;
-// eslint-disable-next-line prefer-const
-let useModel = 'Xenova/bge-small-en-v1.5';
 
 function resetState() {
   callCount = 0;
@@ -35,7 +33,6 @@ function resetState() {
   failWithCorrupt = false;
   failWithNonCorrupt = false;
   targetDim = 384;
-  useModel = 'Xenova/bge-small-en-v1.5';
 }
 
 // ---------------------------------------------------------------------------
@@ -73,9 +70,9 @@ vi.mock('@huggingface/transformers', () => {
 });
 
 // node:fs mock — rmSync is the key target.
-const mockedRmSync = vi.fn();
-const mockedExistsSync = vi.fn(() => false);
-const mockedStatSync = vi.fn(() => ({ size: 999_999 }));
+const mockedRmSync = vi.fn((..._args: unknown[]) => undefined);
+const mockedExistsSync = vi.fn((..._args: unknown[]): boolean => false);
+const mockedStatSync = vi.fn((..._args: unknown[]): { size: number } => ({ size: 999_999 }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const orig = await importOriginal<typeof import('node:fs')>();
@@ -84,7 +81,7 @@ vi.mock('node:fs', async (importOriginal) => {
     existsSync: (...args: Parameters<typeof orig.existsSync>) =>
       mockedExistsSync(...args),
     statSync: (...args: Parameters<typeof orig.statSync>) =>
-      mockedStatSync(...args) as ReturnType<typeof orig.statSync>,
+      mockedStatSync(...args) as unknown as ReturnType<typeof orig.statSync>,
     rmSync: (...args: Parameters<typeof orig.rmSync>) =>
       mockedRmSync(...args),
   };
@@ -102,7 +99,7 @@ describe('prefetchModel', () => {
     resetState();
     mockedRmSync.mockClear();
     mockedExistsSync.mockReturnValue(false);
-    mockedStatSync.mockReturnValue({ size: 999_999 } as ReturnType<typeof import('node:fs').statSync>);
+    mockedStatSync.mockReturnValue({ size: 999_999 });
   });
 
   afterEach(() => {

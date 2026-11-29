@@ -225,4 +225,89 @@ describe('tools/register', () => {
       if (prevKey !== undefined) process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_FIND_PATH_BETWEEN = prevKey;
     }
   });
+
+  it('reindex keeps its built-in 10-min budget when only the general timeout is lowered', async () => {
+    const prevReindex = process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX;
+    delete process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX;
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS = '50';
+    try {
+      const { registerTool } = await import('../../src/tools/register.js');
+      const { server, registered } = makeMockServer();
+      registerTool(server, 'reindex', '', {}, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return 'done';
+      });
+      registerTool(server, 'search', '', {}, async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return 'done';
+      });
+      // 150ms > general 50ms, but reindex's built-in default wins over the general var.
+      const reindexResult = await registered[0]!.cb({});
+      expect(reindexResult.isError).toBeUndefined();
+      expect(reindexResult.content[0].text).toBe('done');
+      // Tools without a built-in default still honour the general var.
+      const searchResult = await registered[1]!.cb({});
+      expect(searchResult.isError).toBe(true);
+      expect(searchResult.content[0].text).toMatch(/timed out after 50ms/);
+    } finally {
+      if (prevReindex !== undefined) process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX = prevReindex;
+    }
+  });
+});
+
+describe('resolveToolTimeoutMs precedence', () => {
+  const KEYS = [
+    'OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS',
+    'OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX',
+    'OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_SEARCH',
+  ] as const;
+  const saved: Partial<Record<(typeof KEYS)[number], string>> = {};
+
+  beforeEach(() => {
+    for (const k of KEYS) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
+  });
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  it('1. tool-specific env beats the built-in default and the general env', async () => {
+    const { resolveToolTimeoutMs } = await import('../../src/tools/register.js');
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS = '1000';
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX = '1200000';
+    expect(resolveToolTimeoutMs('reindex')).toBe(1_200_000);
+  });
+
+  it('2. built-in per-tool default beats the general env', async () => {
+    const { resolveToolTimeoutMs } = await import('../../src/tools/register.js');
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS = '1000';
+    expect(resolveToolTimeoutMs('reindex')).toBe(600_000);
+  });
+
+  it('3. general env applies to tools without a built-in default', async () => {
+    const { resolveToolTimeoutMs } = await import('../../src/tools/register.js');
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS = '1000';
+    expect(resolveToolTimeoutMs('search')).toBe(1000);
+    expect(resolveToolTimeoutMs()).toBe(1000);
+  });
+
+  it('4. 30s fallback; invalid values are ignored at every level', async () => {
+    const { resolveToolTimeoutMs } = await import('../../src/tools/register.js');
+    expect(resolveToolTimeoutMs('search')).toBe(30_000);
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS = '-5';
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_SEARCH = 'abc';
+    process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX = '0';
+    expect(resolveToolTimeoutMs('search')).toBe(30_000);
+    expect(resolveToolTimeoutMs('reindex')).toBe(600_000);
+  });
+
+  it('inherited object keys are not treated as built-in defaults', async () => {
+    const { resolveToolTimeoutMs } = await import('../../src/tools/register.js');
+    expect(resolveToolTimeoutMs('constructor')).toBe(30_000);
+  });
 });

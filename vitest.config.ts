@@ -65,8 +65,10 @@ export default defineConfig({
         // Bare paths CAN work but are fragile to internal path handling
         // changes between vitest versions; the wildcard form is robust.
 
-        // Untested legacy CLI entrypoint. No test/cli/ exists.
-        // TODO: write test/cli/index.test.ts, remove this exclusion.
+        // CLI entrypoint. test/cli/ exercises it by spawning the real CLI
+        // as a child process, which V8 coverage doesn't follow into.
+        // TODO: an in-process test of the commander wiring would let this
+        // exclusion go.
         '**/src/cli/index.ts',
 
         // v1.7.7: native-module preflight runs at process startup, BEFORE
@@ -115,12 +117,6 @@ export default defineConfig({
         '**/src/tools/active-note.ts',
         '**/src/tools/base-query.ts',
         '**/src/tools/dataview-query.ts',
-
-        // Surprisingly untested — test/graph/pathfinding.test.ts covers
-        // the underlying graph primitive but the tool wrapper itself has
-        // no direct test. Mirror test/tools/rank-notes.test.ts pattern.
-        // TODO: write test/tools/find-path-between.test.ts, remove exclusion.
-        '**/src/tools/find-path-between.ts',
       ],
       thresholds: {
         perFile: true,

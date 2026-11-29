@@ -45,6 +45,23 @@ export function getEdgesBySource(
 }
 
 /**
+ * Every edge's source, target and context in one query, grouped by source and
+ * in insertion order within a source — the same sequence as calling
+ * `getEdgesBySource` for each source id in ascending order.
+ */
+export function listAllEdges(
+  db: DatabaseHandle,
+): Array<{ sourceId: string; targetId: string; context: string }> {
+  return db
+    .prepare('SELECT source_id, target_id, context FROM edges ORDER BY source_id, id')
+    .all()
+    .map((r) => {
+      const row = r as { source_id: string; target_id: string; context: string };
+      return { sourceId: row.source_id, targetId: row.target_id, context: row.context };
+    });
+}
+
+/**
  * All edges arriving at `nodeId`.
  */
 export function getEdgesByTarget(

@@ -1,5 +1,4 @@
-import { promises as fs } from 'fs';
-import { basename, join } from 'path';
+import { basename } from 'path';
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
@@ -7,55 +6,25 @@ import { runBackgroundReindex } from './background-reindex.js';
 import type { ServerContext } from '../context.js';
 import type { DatabaseHandle } from '../store/db.js';
 import { resolveNodeName } from '../resolve/name-match.js';
-import { moveNote } from '../vault/mover.js';
-import { rewriteWikiLinks } from '../vault/wiki-links.js';
+import { moveNote, normalizeDestination } from '../vault/mover.js';
+import { rewriteLinksAcrossVault } from '../vault/link-rewrite.js';
+import { resolveVaultPath } from '../vault/paths.js';
 import { getEdgesByTarget } from '../store/edges.js';
 import { allNodeIds, getNode, migrateStubToReal, pruneOrphanStubs } from '../store/nodes.js';
 import { renameNode } from '../store/rename.js';
 import { setSyncMtime } from '../store/sync.js';
 
 /**
- * Compute what `rewriteInboundLinks` would do without writing anything.
- * Returns per-file occurrence counts for every inbound source of `oldPath`.
+ * Notes the index says link to `oldPath` — directly, or through the
+ * forward-reference stub for its name (`_stub/<name>.md`), which older
+ * indexes and watcher-created notes can still route links through. Their bare
+ * `[[name]]` links are rewritten even when another note shares the name.
  */
-async function previewInboundRewrites(
-  db: DatabaseHandle,
-  vaultPath: string,
-  oldPath: string,
-  newPath: string,
-): Promise<Array<{ file: string; occurrences: number }>> {
-  // Drop the same-stem early-out: v1.6.4's path-qualified rewriting means a
-  // cross-folder rename with an unchanged basename still has links to
-  // rewrite (e.g. `[[notes/BMW]]` → `[[cars/BMW]]`).
-  const oldStem = basename(oldPath, '.md');
-
-  // Also pick up edges pointing at the matching stub path. Pre-v1.5.8 vaults
-  // and forward-ref-stubs that were never migrated to real keep their edges
-  // on `_stub/${oldStem}.md` — rewriting those source files needs them too.
-  const stubPath = `_stub/${oldStem}.md`;
-  const inbound = [
-    ...getEdgesByTarget(db, oldPath),
-    ...getEdgesByTarget(db, stubPath),
-  ];
-  const sources = new Set(inbound.map((e) => e.sourceId));
-  sources.delete(oldPath);
-  sources.delete(newPath);
-
-  const results: Array<{ file: string; occurrences: number }> = [];
-  for (const sourceRel of sources) {
-    const abs = join(vaultPath, sourceRel);
-    let content: string;
-    try {
-      content = await fs.readFile(abs, 'utf-8');
-    } catch {
-      continue;
-    }
-    const { occurrences } = rewriteWikiLinks(content, oldPath, newPath);
-    if (occurrences > 0) {
-      results.push({ file: sourceRel, occurrences });
-    }
-  }
-  return results;
+function knownLinkersOf(db: DatabaseHandle, oldPath: string): Set<string> {
+  const stubPath = `_stub/${basename(oldPath, '.md')}.md`;
+  return new Set(
+    [...getEdgesByTarget(db, oldPath), ...getEdgesByTarget(db, stubPath)].map((e) => e.sourceId),
+  );
 }
 
 /**
@@ -69,7 +38,7 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
   registerTool(
     server,
     'move_note',
-    "Rename or move a note. Inbound wiki-links in other notes are rewritten in place immediately (bare [[old]], [[old|alias]], ![[old]] embeds, and [[old#heading]]/[[old^block]] suffixes all handled). If the note's frontmatter has a `title:` field matching the old basename, it's auto-rewritten to the new basename (custom titles and missing titles are left alone). Response includes `linksRewritten: { files, occurrences }`.",
+    "Rename or move a note. Every link to it is rewritten in place immediately, the way Obsidian does it: wiki-links ([[old]], [[old|alias]], ![[old]] embeds, [[old#heading]]/[[old^block]]), markdown links ([text](folder/old.md), relative or %20-encoded), links in frontmatter properties, and file cards and links in .canvas files. If the note's frontmatter has a `title:` field matching the old basename, it's updated to the new basename (custom titles and missing titles are left alone). The destination must be inside the vault and must not already exist. Response includes `linksRewritten: { files, occurrences }`.",
     {
       source: z.string().describe('Current path or fuzzy match of the note to move.'),
       destination: z.string().min(1).describe('New vault-relative path (including `.md`). `.md` is appended automatically if omitted.'),
@@ -83,17 +52,18 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
       if (dryRun === true) {
         // Compute what would happen without mutating anything.
         const oldPath = fileRelPath;
-        // Mirror moveNote's normalizeDestination: append .md when no dot in
-        // the final segment; trailing-slash directories are not common for
-        // dryRun callers, so we apply only the simple rule here.
-        const last = destination.split(/[/\\]/).pop() ?? '';
-        const newPath = last.includes('.') ? destination : destination + '.md';
-        const linksToRewrite = await previewInboundRewrites(
-          ctx.db,
+        // Same destination rules (and the same refusal of paths outside the
+        // vault) as the real move.
+        const newPath = resolveVaultPath(
           ctx.config.vaultPath,
-          oldPath,
-          newPath,
-        );
+          normalizeDestination(destination, oldPath),
+          'destination',
+          { creating: true },
+        ).rel;
+        const linksToRewrite = await rewriteLinksAcrossVault(ctx.config.vaultPath, oldPath, newPath, {
+          knownLinkers: knownLinkersOf(ctx.db, oldPath),
+          dryRun: true,
+        });
         const totalFiles = linksToRewrite.length;
         const totalOccurrences = linksToRewrite.reduce((sum, r) => sum + r.occurrences, 0);
         return { dryRun: true, oldPath, newPath, linksToRewrite, totalFiles, totalOccurrences };
@@ -156,10 +126,9 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
 }
 
 /**
- * Find every source file that linked to `oldPath` before the move and rewrite
- * those wiki-links from the old stem to the new stem. Source files missing on
- * disk are skipped silently — the index may be momentarily out of sync with a
- * user's out-of-band deletion, and a failure there shouldn't fail the move.
+ * Rewrite every link to `oldPath` across the vault's notes and canvases now
+ * that the note lives at `newPath`. `rewrittenSources` lists the indexed
+ * notes that changed, so the caller can force them to be re-parsed.
  *
  * Exported for testability; not part of the public tool surface.
  */
@@ -169,42 +138,15 @@ export async function rewriteInboundLinks(
   oldPath: string,
   newPath: string,
 ): Promise<{ files: number; occurrences: number; rewrittenSources: string[] }> {
-  const oldStem = basename(oldPath, '.md');
-
-  // Also pick up edges whose target is the matching stub path. These can be
-  // left over from forward-ref stubs that were never migrated to real — old
-  // vault state (pre-v1.5.8) or notes created via the watcher path. Without
-  // this merge, source files that linked through the stub never get rewritten.
-  const stubPath = `_stub/${oldStem}.md`;
-  const inbound = [
-    ...getEdgesByTarget(db, oldPath),
-    ...getEdgesByTarget(db, stubPath),
-  ];
-  const sources = new Set(inbound.map((e) => e.sourceId));
-  // Moving a note can't break a link from itself, but skip defensively.
-  sources.delete(oldPath);
-  sources.delete(newPath);
-
-  let files = 0;
-  let occurrences = 0;
-  const rewrittenSources: string[] = [];
-  for (const sourceRel of sources) {
-    const abs = join(vaultPath, sourceRel);
-    let content: string;
-    try {
-      content = await fs.readFile(abs, 'utf-8');
-    } catch {
-      continue;
-    }
-    const { text, occurrences: hits } = rewriteWikiLinks(content, oldPath, newPath);
-    if (hits > 0) {
-      await fs.writeFile(abs, text, 'utf-8');
-      files++;
-      occurrences += hits;
-      rewrittenSources.push(sourceRel);
-    }
-  }
-  return { files, occurrences, rewrittenSources };
+  const changed = await rewriteLinksAcrossVault(vaultPath, oldPath, newPath, {
+    knownLinkers: knownLinkersOf(db, oldPath),
+    dryRun: false,
+  });
+  return {
+    files: changed.length,
+    occurrences: changed.reduce((sum, c) => sum + c.occurrences, 0),
+    rewrittenSources: changed.map((c) => c.file).filter((f) => f.endsWith('.md')),
+  };
 }
 
 function resolveToSinglePath(name: string, ctx: ServerContext): string {

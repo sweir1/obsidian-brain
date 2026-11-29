@@ -2,11 +2,13 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 /**
- * Doc-drift invariant: no doc states a hardcoded companion-plugin version
- * minimum like "plugin v1.4.0+" or "plugin ≥ 0.2.0" in user-facing prose.
+ * Doc-drift invariant: no doc states a hardcoded companion-plugin or server
+ * version in user-facing prose — neither a minimum like "plugin v1.4.0+" /
+ * "plugin ≥ 0.2.0" nor an example like "server v1.7.x pairs with plugin v1.7.x".
  *
- * The actual contract is **same major.minor**: server v1.X.Y pairs with
- * plugin v1.X.Z. Capability-gated tools reject specific routes via the
+ * The actual contract is **same major.minor**, stated as a rule ("the
+ * plugin's major.minor must match the server's") so it never goes stale —
+ * example versions like "v1.7.x" were accurate for one minor release only. Capability-gated tools reject specific routes via the
  * discovery file's `capabilities` array — that's the runtime check —
  * NOT a version pin in the docs.
  *
@@ -31,10 +33,9 @@ describe('no hardcoded companion-plugin version refs in user-facing docs', () =>
     'docs/architecture.md',
   ];
 
-  // Match a hardcoded plugin version pin: "plugin v1.4.0", "plugin ≥ 0.2.0",
-  // "plugin v1.6.0+". Negative-lookahead `(?!\.x)` skips "plugin v1.7.x" — the
-  // major.minor rule wording the user explicitly chose.
-  const PLUGIN_VERSION_PIN_RE = /\bplugin\s+(?:v|≥\s*)?\d+\.\d+(?:\.\d+)?(?:\+)?\b(?!\.x)/gi;
+  // Match a hardcoded plugin or server version: "plugin v1.4.0",
+  // "plugin ≥ 0.2.0", "plugin v1.6.0+", "server v1.7.x", "server `1.7.5`".
+  const PLUGIN_VERSION_PIN_RE = /\b(?:plugin|server)\s+`?(?:v|≥\s*)?\d+\.\d+(?:\.(?:\d+|x))?\+?/gi;
 
   // Phrases referencing past plugin versions in narrative / troubleshooting
   // context, NOT as a contract claim. Allowlist literal lowercase-trimmed
@@ -49,11 +50,7 @@ describe('no hardcoded companion-plugin version refs in user-facing docs', () =>
     const matches = [...text.matchAll(PLUGIN_VERSION_PIN_RE)].map((m) => m[0]);
     const reallyBad = matches.filter((m) => {
       const norm = m.toLowerCase().trim();
-      if (ALLOWED_LITERALS.has(norm)) return false;
-      // Allow "plugin vN.N.x" rule wording (defensive — regex should already
-      // skip these, but a literal-string check covers any weird formatting).
-      if (/\bplugin\s+v?\d+\.\d+\.x\b/i.test(m)) return false;
-      return true;
+      return !ALLOWED_LITERALS.has(norm);
     });
     expect(
       reallyBad,

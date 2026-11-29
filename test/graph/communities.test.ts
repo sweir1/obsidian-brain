@@ -192,8 +192,14 @@ describe('detectCommunities forwards a seeded rng to louvain (C7)', () => {
     const spy = vi.fn(realLouvain);
     vi.spyOn(compatModule, 'louvain').mockImplementation(spy as typeof realLouvain);
 
-    const { detectCommunities: detectFresh } = await import('../../src/graph/communities.js?spy=1');
-    const { KnowledgeGraph: KGFresh } = await import('../../src/graph/builder.js?spy=1');
+    // `?spy=1` loads fresh module instances (a Vite query TypeScript can't
+    // resolve), so type them as the real modules.
+    const { detectCommunities: detectFresh } = (await import(
+      '../../src/graph/communities.js?spy=1' as string
+    )) as typeof import('../../src/graph/communities.js');
+    const { KnowledgeGraph: KGFresh } = (await import(
+      '../../src/graph/builder.js?spy=1' as string
+    )) as typeof import('../../src/graph/builder.js');
     const dbFresh = openDb(':memory:');
     try {
       upsertNode(dbFresh, { id: 'a.md', title: 'A', content: '', frontmatter: {} });

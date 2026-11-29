@@ -184,7 +184,7 @@
         },
         {
           "name": "OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS",
-          "description": "Per-tool-call timeout in milliseconds. Tools exceeding this return an MCP error instead of hanging.",
+          "description": "Per-tool-call timeout in milliseconds. Tools exceeding this return an MCP error instead of hanging. Applies to every tool except `reindex`, which keeps its own 10-minute default unless OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX is set.",
           "isRequired": false,
           "format": "number",
           "default": "30000"

@@ -82,6 +82,33 @@ export function getNode(
   };
 }
 
+/** A node's id, title and parsed frontmatter — everything but the body. */
+export interface NodeMeta {
+  id: string;
+  title: string;
+  frontmatter: Record<string, unknown>;
+}
+
+/**
+ * Every node's id, title and frontmatter in one query, ordered by id (the
+ * same order `allNodeIds` returns). Skips the note bodies, so it is the cheap
+ * way to look at the whole vault — graph construction, community
+ * reconciliation — instead of one `getNode` per id.
+ */
+export function listNodeMeta(db: DatabaseHandle): NodeMeta[] {
+  return db
+    .prepare('SELECT id, title, frontmatter FROM nodes ORDER BY id')
+    .all()
+    .map((r) => {
+      const row = r as { id: string; title: string; frontmatter: string };
+      return {
+        id: row.id,
+        title: row.title,
+        frontmatter: JSON.parse(row.frontmatter) as Record<string, unknown>,
+      };
+    });
+}
+
 /**
  * Return every node id in the database.
  */

@@ -35,6 +35,11 @@ const DEAD_EMBEDDER_PATTERNS = [
   /network (error|down|unreachable)/i,
   /EmbedderLoadError/i,
   /kind.*offline/i,
+  // Node's fetch reports any connection-level failure (refused, DNS, TLS,
+  // reset) as a bare "fetch failed" — the code is only on `err.cause` — and
+  // the OpenAI-compatible embedder wraps that as "Cannot reach <url>".
+  /\bfetch failed\b/i,
+  /\bCannot reach\b/,
 ];
 
 export function isTooLongError(msg: string): boolean {
@@ -43,4 +48,22 @@ export function isTooLongError(msg: string): boolean {
 
 export function isDeadEmbedderError(msg: string): boolean {
   return DEAD_EMBEDDER_PATTERNS.some((re) => re.test(msg));
+}
+
+/**
+ * Whether a thrown error means the embedder can't be reached at all, so the
+ * whole pass should stop. Checks the message and every `cause` beneath it
+ * (message and `code`), since Node's fetch keeps the real reason —
+ * `ECONNREFUSED`, `ENOTFOUND`, … — on `err.cause`.
+ */
+export function isDeadEmbedderFailure(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; cur && depth < 5; depth++) {
+    if (typeof cur === 'string') return isDeadEmbedderError(cur);
+    const e = cur as { message?: unknown; code?: unknown; cause?: unknown };
+    if (typeof e.message === 'string' && isDeadEmbedderError(e.message)) return true;
+    if (typeof e.code === 'string' && isDeadEmbedderError(e.code)) return true;
+    cur = e.cause;
+  }
+  return false;
 }

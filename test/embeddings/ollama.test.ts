@@ -147,7 +147,7 @@ describe('OllamaEmbedder', () => {
   });
 
   it('dimensions() returns vector length after first embed()', async () => {
-    fetchMock.mockResolvedValueOnce(ok(new Array(768).fill(0.001)));
+    fetchMock.mockResolvedValueOnce(ok(Array.from({ length: 768 }, () => 0.001)));
     const e = new OllamaEmbedder();
     const vec = await e.embed('anything');
     expect(vec).toBeInstanceOf(Float32Array);
@@ -162,8 +162,8 @@ describe('OllamaEmbedder', () => {
 
   it('subsequent embed() with mismatched dim throws a clear error', async () => {
     fetchMock
-      .mockResolvedValueOnce(ok(new Array(768).fill(0.0))) // sets cachedDim=768
-      .mockResolvedValueOnce(ok(new Array(1024).fill(0.0))); // then drift
+      .mockResolvedValueOnce(ok(Array.from({ length: 768 }, () => 0.0))) // sets cachedDim=768
+      .mockResolvedValueOnce(ok(Array.from({ length: 1024 }, () => 0.0))); // then drift
     const e = new OllamaEmbedder();
     await e.embed('first');
     await expect(e.embed('second')).rejects.toThrow(/Ollama dim mismatch/);
@@ -226,7 +226,7 @@ describe('OllamaEmbedder', () => {
   it('lastError clears on a successful retry', async () => {
     fetchMock
       .mockResolvedValueOnce(fail(404, 'Not Found', 'first attempt')) // embed call A
-      .mockResolvedValueOnce(ok(new Array(384).fill(0.001))); // embed call B
+      .mockResolvedValueOnce(ok(Array.from({ length: 384 }, () => 0.001))); // embed call B
     const e = new OllamaEmbedder();
     await expect(e.embed('first')).rejects.toThrow(/HTTP 404/);
     expect(() => e.dimensions()).toThrow(/HTTP 404/);
@@ -248,7 +248,7 @@ describe('OllamaEmbedder', () => {
   // (qwen-*, e5-*, mxbai-*) silently get empty prefixes.
 
   it('Fix 1b: setMetadata with prefixSource=fallback falls through to getPrefix() heuristic', async () => {
-    fetchMock.mockResolvedValueOnce(ok(new Array(1024).fill(0.001)));
+    fetchMock.mockResolvedValueOnce(ok(Array.from({ length: 1024 }, () => 0.001)));
     const e = new OllamaEmbedder('http://localhost:11434', 'qwen3-embedding:0.6b');
     e.setMetadata({
       modelId: 'ollama:qwen3-embedding:0.6b',
@@ -267,7 +267,7 @@ describe('OllamaEmbedder', () => {
   });
 
   it('Fix 1b: setMetadata with authoritative prefixSource=seed wins even when prefix is empty', async () => {
-    fetchMock.mockResolvedValueOnce(ok(new Array(384).fill(0.001)));
+    fetchMock.mockResolvedValueOnce(ok(Array.from({ length: 384 }, () => 0.001)));
     const e = new OllamaEmbedder('http://localhost:11434', 'bge-m3');
     e.setMetadata({
       modelId: 'ollama:bge-m3',
@@ -286,7 +286,7 @@ describe('OllamaEmbedder', () => {
   });
 
   it('Fix 1b: prefixSource=override with cleared prefix wins (user explicitly cleared)', async () => {
-    fetchMock.mockResolvedValueOnce(ok(new Array(384).fill(0.001)));
+    fetchMock.mockResolvedValueOnce(ok(Array.from({ length: 384 }, () => 0.001)));
     const e = new OllamaEmbedder('http://localhost:11434', 'qwen3-embedding:0.6b');
     e.setMetadata({
       modelId: 'ollama:qwen3-embedding:0.6b',
@@ -377,7 +377,7 @@ describe('OllamaEmbedder', () => {
     } as unknown as Response);
     fetchMock.mockResolvedValueOnce(tagsResponse('foo:latest', 'sha256:fb'));
     const probeDim = 7; // arbitrary mock dim — small to make the fallback path obvious
-    fetchMock.mockResolvedValueOnce(ok(new Array(probeDim).fill(0)));
+    fetchMock.mockResolvedValueOnce(ok(Array.from({ length: probeDim }, () => 0)));
     const e = new OllamaEmbedder('http://localhost:11434', 'foo');
     await e.init();
     expect(e.dimensions()).toBe(probeDim);

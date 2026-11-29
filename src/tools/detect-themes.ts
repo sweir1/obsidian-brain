@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
 import type { ServerContext } from '../context.js';
 import { getAllCommunities, getCommunity } from '../store/communities.js';
-import { getNode } from '../store/nodes.js';
+import { getNode, listNodeMeta, type NodeMeta } from '../store/nodes.js';
 import {
   buildSummary,
   computeModularity,
@@ -11,7 +11,6 @@ import {
 } from '../graph/communities.js';
 import { KnowledgeGraph } from '../graph/builder.js';
 import type { Community } from '../types.js';
-import type { DatabaseHandle } from '../store/db.js';
 
 const MODULARITY_WARN_THRESHOLD = 0.3;
 
@@ -42,10 +41,17 @@ export function registerDetectThemesTool(
       if (themeId !== undefined) {
         const community = getCommunity(ctx.db, themeId);
         if (community === null) return null;
-        return reconcileCommunity(ctx.db, community, excludeStubs);
+        return reconcileCommunity((id) => getNode(ctx.db, id), community, excludeStubs);
       }
-      const clusters = getAllCommunities(ctx.db).map((c) =>
-        reconcileCommunity(ctx.db, c, excludeStubs),
+      // Every member of every cluster is checked, so load the vault's node
+      // metadata in one query instead of one lookup per member.
+      const communities = getAllCommunities(ctx.db);
+      const meta =
+        communities.length > 0
+          ? new Map(listNodeMeta(ctx.db).map((n) => [n.id, n]))
+          : new Map<string, NodeMeta>();
+      const clusters = communities.map((c) =>
+        reconcileCommunity((id) => meta.get(id), c, excludeStubs),
       );
 
       // Modularity guard (I). Recompute modularity from the live graph + the
@@ -96,7 +102,8 @@ export function registerDetectThemesTool(
 }
 
 /**
- * Belt-and-braces read-path reconciliation. The write-path prune in
+ * Belt-and-braces read-path reconciliation. `lookup` resolves a member id to
+ * its live node (undefined when it no longer exists). The write-path prune in
  * `pruneNodeFromCommunities` already keeps the cache fresh on `deleteNote`,
  * but a process that crashes mid-delete or a schema shared across older
  * sessions can leave ghost ids behind. Re-verify every member id against
@@ -106,14 +113,14 @@ export function registerDetectThemesTool(
  * in feedback) can detect the half-invalidated-cache condition cleanly.
  */
 function reconcileCommunity(
-  db: DatabaseHandle,
+  lookup: (id: string) => Pick<NodeMeta, 'title' | 'frontmatter'> | undefined,
   community: Community,
   excludeStubs: boolean,
 ): ReconciledCommunity {
   const liveIds: string[] = [];
   const members: SummaryMember[] = [];
   for (const id of community.nodeIds) {
-    const node = getNode(db, id);
+    const node = lookup(id);
     if (!node) continue;
     if (excludeStubs && node.frontmatter._stub === true) continue;
     liveIds.push(id);

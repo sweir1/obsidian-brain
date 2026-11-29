@@ -72,6 +72,11 @@ export function upsertChunkVector(
   );
 }
 
+/** Whether a vector is stored for the chunk with this rowid. */
+export function hasChunkVector(db: DatabaseHandle, rowid: number): boolean {
+  return db.prepare('SELECT 1 FROM chunks_vec WHERE rowid = ?').get(BigInt(rowid)) !== undefined;
+}
+
 /**
  * Look up a chunk by composite id (returns undefined if missing). Used by
  * the indexer to cheap-skip re-embedding when content_hash matches.

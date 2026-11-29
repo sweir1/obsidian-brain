@@ -55,7 +55,7 @@ function emit(level: LogLevel, message: string, fields?: Record<string, unknown>
     // the caller's value win (matches the "merge in alongside" requirement)
     // EXCEPT we want our canonical envelope to be authoritative — so
     // construct in caller-fields-first order, then overwrite with ours.
-    const obj: Record<string, unknown> = { ...(fields ?? {}) };
+    const obj: Record<string, unknown> = { ...fields };
     obj.ts = new Date().toISOString();
     obj.level = level;
     obj.msg = message;

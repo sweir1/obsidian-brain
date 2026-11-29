@@ -141,22 +141,30 @@ Files currently grandfathered via `coverage.exclude` in
 `vitest.config.ts` (each with a TODO comment pointing at the follow-up
 PR that adds tests + removes the exclusion):
 
-- **`src/cli/index.ts`** — untested legacy CLI entrypoint, no
-  `test/cli/` directory exists.
+- **`src/cli/index.ts`** — the CLI entrypoint. `test/cli/` exercises
+  it by spawning the real CLI as a child process (`--help` snapshot,
+  symlinked invocation), which V8 coverage doesn't follow into.
+- **`src/preflight.ts`** — native-module preflight that runs at
+  process startup, before any test setup is on the stack. The
+  auto-heal logic it dispatches to is unit-tested via
+  `test/auto-heal.test.ts`; covering the glue itself would mean
+  mocking `createRequire` + `process.exit` for little protection.
+- **`src/context.ts`** — `createContext()` wiring (vault path, DB open,
+  embedder factory). Exercised end-to-end by the smoke test and
+  `test/integration/*`, which run in subprocesses.
 - **`src/server.ts`** — subprocess blind spot. Signal handlers,
   `stdin-EOF` shutdown, and orderly-native-teardown are exercised
   ONLY by `test/integration/server-stdin-shutdown.test.ts`, which
   spawns a real subprocess that V8 coverage doesn't follow into.
   Coverage is the *wrong instrument* for this file's correctness —
   the subprocess test IS the gate for that code.
-- **`src/pipeline/watcher.ts`** — genuinely untested; real gap
-  surfaced by baseline measurement.
-- **`src/tools/active-note.ts`** / **`base-query.ts`** /
-  **`dataview-query.ts`** — plugin-dependent tools, require mocked
-  Obsidian plugin HTTP contract which nobody's written.
-- **`src/tools/find-path-between.ts`** — the underlying graph
-  primitive is tested in `test/graph/pathfinding.test.ts` but the
-  tool wrapper itself has no direct test.
+- **`src/tools/active-note.ts`**, **`src/tools/base-query.ts`**,
+  **`src/tools/dataview-query.ts`** — plugin-dependent tools; testing
+  them needs a mock of the companion plugin's HTTP contract, which
+  nobody's written yet.
+
+`npm run gen-facts -- --check` (part of preflight) fails if this list
+and the `coverage.exclude` entries in `vitest.config.ts` disagree.
 
 Trade-off of `exclude`-based grandfathering: excluded files do NOT
 appear in the HTML coverage report. The "hidden gap" cost is

@@ -70,7 +70,7 @@ Quit Claude (⌘Q), relaunch. First boot auto-indexes your vault and downloads a
 
     Dry-run previews, atomic bulk edits, safe `move_note` that preserves inbound links and chunk embeddings.
 
-    `edit_note` · `create_note` · `move_note` · `link_notes` · `apply_edit_preview`
+    `edit_note` · `create_note` · `move_note` · `link_notes` · `delete_note` · `apply_edit_preview`
 
 -   :material-shield-lock-outline: __Private by default__
 

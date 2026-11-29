@@ -1,11 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'fs';
-import { join, basename } from 'path';
+import { dirname, basename } from 'path';
 import matter from 'gray-matter';
 import type { DatabaseHandle } from '../store/db.js';
 import { upsertNode } from '../store/nodes.js';
 import { insertEdge } from '../store/edges.js';
 import { debugLog } from '../util/debug-log.js';
 import { getVaultIgnore } from './ignore.js';
+import { buildNote } from './frontmatter.js';
+import { joinVaultRel, resolveVaultPath } from './paths.js';
 
 debugLog('module-load: src/vault/writer.ts');
 
@@ -23,18 +25,19 @@ export class VaultWriter {
   ) {}
 
   createNode(opts: CreateNodeOptions): string {
-    const dir = opts.directory
-      ? join(this.vaultPath, opts.directory)
-      : this.vaultPath;
-    mkdirSync(dir, { recursive: true });
-
-    const filename = `${opts.title}.md`;
-    const relPath = opts.directory ? `${opts.directory}/${filename}` : filename;
-    const absPath = join(dir, filename);
+    // Validate folder and title together: either could try to climb out of
+    // the vault (`../`, an absolute path, a drive letter).
+    const { rel: relPath, abs: absPath } = resolveVaultPath(
+      this.vaultPath,
+      joinVaultRel(opts.directory, `${opts.title}.md`),
+      'note path (directory + title)',
+      { creating: true },
+    );
 
     if (existsSync(absPath)) {
       throw new Error(`File already exists: ${relPath}`);
     }
+    mkdirSync(dirname(absPath), { recursive: true });
 
     // Default: auto-inject `title` into frontmatter matching the note's title.
     // Opt-out: caller passes `frontmatter: { title: null }` to suppress
@@ -46,8 +49,8 @@ export class VaultWriter {
     } else if (fm.title === null) {
       delete fm.title;
     }
-    const fileContent = matter.stringify(opts.content, fm);
-    writeFileSync(absPath, fileContent, 'utf-8');
+    // `wx`: fail instead of overwriting if the file appeared since the check.
+    writeFileSync(absPath, buildNote(fm, opts.content), { encoding: 'utf-8', flag: 'wx' });
 
     // Index in store
     this.indexFile(relPath);
@@ -56,7 +59,7 @@ export class VaultWriter {
   }
 
   annotateNode(nodeId: string, content: string): void {
-    const absPath = join(this.vaultPath, nodeId);
+    const absPath = resolveVaultPath(this.vaultPath, nodeId, 'note').abs;
     if (!existsSync(absPath)) {
       throw new Error(`Node not found: ${nodeId}`);
     }
@@ -68,7 +71,7 @@ export class VaultWriter {
   }
 
   addLink(sourceId: string, targetRef: string, context: string): void {
-    const absPath = join(this.vaultPath, sourceId);
+    const absPath = resolveVaultPath(this.vaultPath, sourceId, 'source').abs;
     if (!existsSync(absPath)) {
       throw new Error(`Source node not found: ${sourceId}`);
     }
@@ -93,7 +96,7 @@ export class VaultWriter {
     // A note written into an excluded folder stays on disk but out of the
     // index, exactly as a full reindex would leave it.
     if (getVaultIgnore(this.vaultPath).isUserExcluded(relPath, false)) return;
-    const absPath = join(this.vaultPath, relPath);
+    const absPath = resolveVaultPath(this.vaultPath, relPath).abs;
     const raw = readFileSync(absPath, 'utf-8');
 
     let fm: Record<string, unknown>;

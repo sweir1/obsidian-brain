@@ -70,29 +70,37 @@ function migrateResolvableStubs(db: DatabaseHandle, onlyStem?: string, extraReal
   const pathSet = new Set(realIds);
   const warned = new Set<string>();
 
-  let migrated = 0;
-  for (const { stubId, raw } of pending) {
-    const hit = resolveLink(raw, stemLookup, pathSet, undefined, warned);
-    if (hit) {
-      migrateStubToReal(db, stubId, hit);
-      migrated++;
+  // One transaction for the whole sweep: each migration is several writes,
+  // and committing them individually costs a WAL sync apiece.
+  return db.transaction(() => {
+    let migrated = 0;
+    for (const { stubId, raw } of pending) {
+      const hit = resolveLink(raw, stemLookup, pathSet, undefined, warned);
+      if (hit) {
+        migrateStubToReal(db, stubId, hit);
+        migrated++;
+      }
     }
-  }
-  return migrated;
+    return migrated;
+  })();
 }
 
 export function materialiseStubs(db: DatabaseHandle, stubIds: Set<string>): number {
-  let created = 0;
-  for (const stubId of stubIds) {
-    if (!getNode(db, stubId)) {
-      upsertNode(db, {
-        id: stubId,
-        title: stubId.replace('_stub/', '').replace('.md', ''),
-        content: '',
-        frontmatter: { _stub: true },
-      });
-      created++;
+  if (stubIds.size === 0) return 0;
+  // One transaction for the batch rather than one commit per stub.
+  return db.transaction(() => {
+    let created = 0;
+    for (const stubId of stubIds) {
+      if (!getNode(db, stubId)) {
+        upsertNode(db, {
+          id: stubId,
+          title: stubId.replace('_stub/', '').replace('.md', ''),
+          content: '',
+          frontmatter: { _stub: true },
+        });
+        created++;
+      }
     }
-  }
-  return created;
+    return created;
+  })();
 }

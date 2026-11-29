@@ -1,6 +1,6 @@
 import {
   Graph,
-  type GraphInstance,
+  type ReadonlyGraph,
   pageRankFn,
   betweennessFn,
 } from './graphology-compat.js';
@@ -14,7 +14,7 @@ import {
  *
  * Ported from the reference `safeRank` (graph.ts:12-38).
  */
-export function pageRank(graph: GraphInstance): Record<string, number> {
+export function pageRank(graph: ReadonlyGraph): Record<string, number> {
   const scores: Record<string, number> = {};
 
   const connected = new Graph({ multi: false, type: 'undirected' });
@@ -49,7 +49,7 @@ export function pageRank(graph: GraphInstance): Record<string, number> {
  * typically pass an undirected projection.
  */
 export function betweennessCentralityTop(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   limit: number,
 ): Array<{ id: string; title: string; score: number }> {
   const bc = betweennessFn(graph);
@@ -73,7 +73,7 @@ export function betweennessCentralityTop(
  * Empty / singleton graphs return an empty list rather than dividing by zero.
  */
 export function betweennessCentralityNormalized(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   limit: number,
 ): Array<{ id: string; title: string; score: number }> {
   const n = graph.order;

@@ -102,13 +102,13 @@ A subcommand group covering everything related to the embedding model — listin
 
 ### `models list [--all] [--filter <substr>]`
 
-By default, prints the 6 hardcoded presets. Pass `--all` to surface every entry in the bundled MTEB-derived seed (~349 dense, text-only, open-weights embedding models catalogued by MTEB as of mteb 2.12.30). `--filter` narrows by case-insensitive substring on model id.
+By default, prints the <!-- GENERATED:preset-count -->7<!-- /GENERATED:preset-count --> built-in presets. Pass `--all` to surface every entry in the bundled MTEB-derived seed (several hundred dense, text-only, open-weights embedding models catalogued by MTEB). `--filter` narrows by case-insensitive substring on model id.
 
 ```bash
-# Default — the 6 curated presets
+# Default — the built-in presets
 obsidian-brain models list
 
-# Every model in the bundled seed (349 entries)
+# Every model in the bundled seed
 obsidian-brain models list --all
 
 # Find every E5 variant
@@ -134,7 +134,7 @@ Models in the seed but not aliased to a preset have `"preset": null`.
 
 ### `models recommend`
 
-Language heuristic you run on demand. It is not applied automatically at startup: with no `EMBEDDING_PRESET` / `EMBEDDING_MODEL` set the server always uses the `english` preset, so set `EMBEDDING_PRESET` to whatever this recommends. Reads `VAULT_PATH`, walks every `.md` file, samples the first 2 KB of each, counts non-Latin characters (CJK, Cyrillic, Arabic, Devanagari, Hebrew, Thai). If more than 5% of sampled characters are non-Latin → recommends `multilingual`. Otherwise → `english`. It only ever recommends `english` or `multilingual`. Skipped entirely if `EMBEDDING_MODEL` / `EMBEDDING_PRESET` is already set, or if the DB has a stored model from a prior boot.
+Language heuristic you run on demand. It is not applied automatically at startup: with no `EMBEDDING_PRESET` / `EMBEDDING_MODEL` set the server always uses the `english` preset, so set `EMBEDDING_PRESET` to whatever this recommends. Reads `VAULT_PATH` and samples up to 300 notes (evenly spread, respecting `.obsidianbrainignore` / `OBSIDIAN_BRAIN_IGNORE`), ignoring frontmatter, code, links and URLs. A note counts as non-English if at least 20% of its letters are in a non-Latin script (CJK, Hangul, Cyrillic, Greek, Arabic, …), or if it is Latin-script prose whose common function words are mostly not English (Croatian, French, German, Spanish, …). Very short notes are left out of the count. If at least 20% of the remaining notes are non-English → recommends `multilingual` (or `multilingual-ollama` when Ollama is running with qwen3-embedding or bge-m3 already pulled). Otherwise → `english`. Skipped entirely if `EMBEDDING_MODEL` / `EMBEDDING_PRESET` is already set, or if the DB has a stored model from a prior boot.
 
 ```bash
 VAULT_PATH=/path/to/vault obsidian-brain models recommend

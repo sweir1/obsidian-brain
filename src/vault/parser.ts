@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'fs/promises';
+import { readFile } from 'fs/promises';
 import { join, basename } from 'path';
 import matter from 'gray-matter';
 import {
@@ -16,6 +16,7 @@ import { debugLog } from '../util/debug-log.js';
 debugLog('module-load: src/vault/parser.ts');
 
 import { EXCLUDED_DIRS, getVaultIgnore, type VaultIgnore } from './ignore.js';
+import { listVaultDir } from './walk.js';
 
 export { EXCLUDED_DIRS };
 
@@ -150,7 +151,15 @@ export async function parseVault(vaultPath: string): Promise<ParseResult> {
 
   for (const relPath of mdPaths) {
     const absPath = join(vaultPath, relPath);
-    const raw = await readFile(absPath, 'utf-8');
+    let raw: string;
+    try {
+      raw = await readFile(absPath, 'utf-8');
+    } catch (err) {
+      // Moved or deleted since the folder was listed (a note being renamed
+      // while a pass runs). Leave it out; the next pass sees where it went.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
     const parsed = parseFileFromContent(relPath, raw, stemLookup, allPathsSet, warnedAmbiguous);
     nodes.push(parsed.node);
     edges.push(...parsed.edges);
@@ -346,20 +355,44 @@ export async function collectMarkdownFiles(
   subdir = '',
   ig: VaultIgnore = getVaultIgnore(vaultPath),
 ): Promise<string[]> {
+  return collectVaultFiles(vaultPath, { extensions: ['.md'], ignore: ig }, subdir);
+}
+
+export interface CollectOptions {
+  /** File extensions to include, with the dot (`['.md', '.canvas']`); matched case-sensitively, as the indexer always has. */
+  extensions: readonly string[];
+  /**
+   * The user's exclusion rules, or `null` to walk excluded folders too (as
+   * link rewriting on `move_note` does — Obsidian keeps links in excluded
+   * folders working, so we do as well). Built-in exclusions always apply.
+   */
+  ignore: VaultIgnore | null;
+}
+
+/**
+ * Vault files with the given extensions, as vault-relative `/` paths.
+ * Symlinked folders and files are followed, as in Obsidian (see `./walk.ts`).
+ */
+export async function collectVaultFiles(
+  vaultPath: string,
+  opts: CollectOptions,
+  subdir = '',
+  visited: Set<string> = new Set(),
+): Promise<string[]> {
   const results: string[] = [];
-  const dirPath = join(vaultPath, subdir);
-  const entries = await readdir(dirPath, { withFileTypes: true });
+  // The start folder must exist; subfolders removed mid-walk are just empty.
+  const entries = await listVaultDir(vaultPath, subdir, visited, { missingOk: subdir !== '' });
 
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue;
-    if (entry.isDirectory() && EXCLUDED_DIRS.has(entry.name)) continue;
+    if (entry.isDirectory && EXCLUDED_DIRS.has(entry.name)) continue;
 
     const relPath = subdir ? `${subdir}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      if (ig.isUserExcluded(relPath, true)) continue;
-      results.push(...await collectMarkdownFiles(vaultPath, relPath, ig));
-    } else if (entry.name.endsWith('.md')) {
-      if (ig.isUserExcluded(relPath, false)) continue;
+    if (entry.isDirectory) {
+      if (opts.ignore?.isUserExcluded(relPath, true)) continue;
+      results.push(...await collectVaultFiles(vaultPath, opts, relPath, visited));
+    } else if (entry.isFile && opts.extensions.some((ext) => entry.name.endsWith(ext))) {
+      if (opts.ignore?.isUserExcluded(relPath, false)) continue;
       results.push(relPath);
     }
   }

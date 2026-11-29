@@ -208,7 +208,7 @@ export function resolvePromptsFromReadme(
 function isPlausiblePrefix(s: string): boolean {
   if (s.length < 5 || s.length > 80) return false;
   // No newlines / structural punctuation — would mean we caught a code line.
-  if (/[\n\r{}\[\]()=<>|;]/.test(s)) return false;
+  if (/[\n\r{}[\]()=<>|;]/.test(s)) return false;
   // Trailing-shape requirement (the load-bearing fix).
   if (!/(: |：)$/.test(s)) return false;
   // Reject obvious code/output noise.

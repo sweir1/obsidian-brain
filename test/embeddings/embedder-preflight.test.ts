@@ -16,11 +16,9 @@ const mockPipeline = pipeline as ReturnType<typeof vi.fn>;
 
 describe('TransformersEmbedder.init() — EmbedderLoadError classification', () => {
   let stderrLines: string[] = [];
-  let originalStderrWrite: typeof process.stderr.write;
 
   beforeEach(() => {
     stderrLines = [];
-    originalStderrWrite = process.stderr.write.bind(process.stderr);
     // Capture stderr without outputting it during tests
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
       stderrLines.push(String(chunk));

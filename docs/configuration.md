@@ -31,7 +31,7 @@ obsidian-brain is configured entirely through environment variables. Only `VAULT
 | `OBSIDIAN_BRAIN_HONOR_EXCLUDED_FILES` | no | — | Set to '1' to also skip everything listed in Obsidian's Settings → Files and links → Excluded files (read from `.obsidian/app.json`), matched the way Obsidian matches them. Off by default. |
 | `OBSIDIAN_BRAIN_WATCH_DEBOUNCE_MS` | no | 3000 | Per-file reindex debounce for the live watcher, in milliseconds. |
 | `OBSIDIAN_BRAIN_COMMUNITY_DEBOUNCE_MS` | no | 60000 | Graph-wide community-detection (Louvain) debounce for the live watcher, in milliseconds. Louvain is the only expensive op — batching it prevents per-edit CPU spikes. |
-| `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` | no | 30000 | Per-tool-call timeout in milliseconds. Tools exceeding this return an MCP error instead of hanging. |
+| `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` | no | 30000 | Per-tool-call timeout in milliseconds. Tools exceeding this return an MCP error instead of hanging. Applies to every tool except `reindex`, which keeps its own 10-minute default unless OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX is set. |
 | `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS` | no | — | Override the adaptive chunk-size budget (in tokens). When set, this beats the capacity probed from the model's tokenizer or Ollama /api/show. Use for debugging or for models with stale tokenizer configs. |
 | `OBSIDIAN_BRAIN_CONFIG_DIR` | no | — | Override the per-user config directory where obsidian-brain stores model overrides (`model-overrides.json`) and the user-fetched seed (`seed-models.json`). Default is `$XDG_CONFIG_HOME/obsidian-brain` on macOS/Linux (or `~/.config/obsidian-brain`) and `%APPDATA%/obsidian-brain` on Windows. Both files survive `npm update obsidian-brain` because they live outside the package. |
 | `OBSIDIAN_BRAIN_DEBUG` | no |  | Set to "1" to print a verbose synchronous startup trace to stderr — every preflight, createContext, server.connect, and shutdown step is logged with a monotonic timestamp. The LAST line before any silent failure tells you exactly which step the server reached. No-op when unset (no overhead). Use to diagnose silent-crash failure modes. *Choices: , 1* |
@@ -79,6 +79,25 @@ How the rules behave:
 - Excluded notes stay on disk and still work in Obsidian. They're left out of search, the graph and every tool's results; links to them aren't reported as broken by `vault_health`.
 - Rule changes are picked up without a restart. New and edited notes follow the new rules immediately; notes that were already indexed and are now excluded are removed on the next startup catch-up or `reindex` (until then `vault_health` lists them as `excluded` drift).
 - Notes created by `create_note` inside an excluded folder are written but not indexed.
+
+## Per-tool and per-model overrides
+
+Two settings also have a narrower form whose name ends in a tool or model:
+
+| Variable | Overrides | Example |
+|---|---|---|
+| `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` | `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS`, for one tool. `<TOOL>` is the tool name in upper case. | `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_VAULT_HEALTH=120000` gives `vault_health` two minutes while every other tool keeps its timeout. |
+| `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS_<MODEL_HASH>` | `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS`, for one embedding model, so switching models doesn't carry the cap over. `<MODEL_HASH>` is the first 32 hex characters of the SHA-256 of the model's identifier. | `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS_<hash>=16384` |
+
+The model identifier is the model id for the default provider (`Xenova/bge-small-en-v1.5`), `ollama:<model>` for Ollama and `openai:<model>` for an OpenAI-compatible server. To get the hash:
+
+```bash
+printf '%s' 'ollama:qwen3-embedding:0.6b' | shasum -a 256 | cut -c1-32
+```
+
+Both narrower forms win over the general variable when both are set.
+
+`reindex` has a built-in 10-minute timeout instead of the 30-second default. `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` doesn't change it, so you can lower the general timeout without cutting a reindex short. To change reindex's limit, set `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX`.
 
 ## Legacy aliases
 

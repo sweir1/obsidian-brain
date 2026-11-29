@@ -37,6 +37,19 @@ export interface Embedder {
   /** Embed a single text. Must be called after init(). */
   embed(text: string, taskType?: 'document' | 'query'): Promise<Float32Array>;
 
+  /**
+   * Optional: embed several texts in one go. Resolves to exactly one vector
+   * per input, in input order, matching what `embed()` returns for that text
+   * (some servers, llama.cpp especially, differ in the last decimal places
+   * when embedding a batch — harmless for search). Rejects if any input
+   * fails — callers that need per-item failure isolation (the indexer)
+   * re-run the batch's items through
+   * `embed()` one at a time. Implemented by the remote providers, where it
+   * saves an HTTP round-trip per text; the indexer falls back to `embed()`
+   * when absent.
+   */
+  embedBatch?(texts: string[], taskType?: 'document' | 'query'): Promise<Float32Array[]>;
+
   /** Output dimensionality — same for every vector this Embedder produces. */
   dimensions(): number;
 

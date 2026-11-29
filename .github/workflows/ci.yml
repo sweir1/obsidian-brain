@@ -1,11 +1,12 @@
 # ci.yml — validation-only CI for every PR and every push to main/dev.
 #
 # What this workflow does:
-#   - Build (TypeScript compile)
+#   - Build (TypeScript compile), type-check of tests, lint (oxlint)
 #   - Unit tests (vitest)
 #   - Smoke test (MCP handshake + every registered tool)
 #   - Docs build in strict mode (broken links, missing anchors, bad refs)
-#   - Generated-docs drift check (configuration.md / tools.md vs server.json / Zod schemas)
+#   - Generated-docs drift check (configuration.md / tools.md vs server.json / Zod schemas,
+#     plus the counts and lists gen-facts fills in from the code)
 #   - Spell check on docs + README + RELEASING.md
 #
 # What this workflow does NOT do:
@@ -100,6 +101,16 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Type-check source + tests
+        # tsconfig.json builds src/ only; tsconfig.test.json adds test/ so
+        # test code is type-checked too (vitest strips types without checking).
+        run: npm run typecheck
+
+      - name: Lint (oxlint)
+        # oxlint rather than typescript-eslint: the latter doesn't support
+        # TypeScript 7. Config in .oxlintrc.json; warnings fail the step.
+        run: npm run lint
 
       - name: Prefetch embedding models (with retries + corruption recovery)
         # Runs BEFORE vitest so flaky HF downloads can't surface as opaque
@@ -232,6 +243,7 @@ jobs:
           if [ -f scripts/gen-readme-recent.mjs ]; then
             npm run gen-readme-recent -- --check
           fi
+          npm run gen-facts -- --check
 
       - name: Plugin major.minor check
         run: |
@@ -242,13 +254,13 @@ jobs:
             npm run check-plugin
           fi
 
-      - name: Env-var drift check (server.json vs src/)
-        # v1.7.5+: every `process.env.X` read in `src/` must appear in
+      - name: Env-var drift check (src/ vs server.json, .env.example, docs)
+        # Every `process.env.X` read in `src/` must appear in
         # `server.json packages[0].environmentVariables[]` (or be on the
         # ALLOWLIST in scripts/check-env-vars.mjs for third-party / legacy
-        # / test-only vars). Catches the v1.7.5 class of drift where
-        # OBSIDIAN_BRAIN_REFETCH_METADATA was added to source but forgotten
-        # in the manifest, silently dropping it from docs/configuration.md.
+        # vars); every declared var must be in .env.example; runtime-built
+        # names (`OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>`) must be documented
+        # by pattern in docs/configuration.md. See the script header.
         run: |
           if [ -f scripts/check-env-vars.mjs ]; then
             npm run check-env-vars

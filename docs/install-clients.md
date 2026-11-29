@@ -66,7 +66,7 @@ No system-level prerequisites beyond Node 22.12+. `npm install` bundles every na
     }
     ```
 
-    Reload Cursor; the server appears under Settings → MCP with its 19 tools. [Cursor MCP docs](https://cursor.com/docs/context/mcp).
+    Reload Cursor; the server appears under Settings → MCP with its <!-- GENERATED:tool-count -->19<!-- /GENERATED:tool-count --> tools. [Cursor MCP docs](https://cursor.com/docs/context/mcp).
 
 ??? info "VS Code (GitHub Copilot)"
 
@@ -300,7 +300,7 @@ No system-level prerequisites beyond Node 22.12+. `npm install` bundles every na
 
 ## Verifying the connection
 
-Once your client restarts, obsidian-brain should appear in its MCP/tool list with 19 tools. Try:
+Once your client restarts, obsidian-brain should appear in its MCP/tool list with <!-- GENERATED:tool-count -->19<!-- /GENERATED:tool-count --> tools. Try:
 
 > *"Use `search` to find notes about the most recent thing I wrote."*
 

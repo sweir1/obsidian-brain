@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
 import type { ServerContext } from '../context.js';
 import { getMetadata } from '../store/metadata.js';
+import { languageMismatchWarning, type ToolWarning } from '../embeddings/vault-language.js';
 
 const NoArgs = z.object({}).strict();
 
@@ -10,7 +11,7 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
   registerTool(
     server,
     'index_status',
-    'Report the current state of the vault index: embedder model + dim, count of notes / chunks indexed, chunks skipped during the last reindex (if any), advertised vs discovered max tokens, last reindex reasons, whether a reindex is currently in flight, and the last init error. Read-only — does not mutate anything.',
+    'Report the current state of the vault index: embedder model + dim, count of notes / chunks indexed, chunks skipped during the last reindex (if any), advertised vs discovered max tokens, last reindex reasons, whether a reindex is currently in flight, and the last init error. When there is something the user should act on (e.g. the notes look non-English but the model is English-only) a `warnings` array of `{ code, message }` is included. Read-only — does not mutate anything.',
     NoArgs.shape,
     async () => {
       const db = ctx.db;
@@ -89,8 +90,15 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
         (notesNoEmbeddableContent > 0 ? `; ${notesNoEmbeddableContent} have no embeddable content (empty / frontmatter-only)` : '') +
         (notesMissingEmbeddings > 0 ? `; ${notesMissingEmbeddings} failed to embed` : '');
 
+      const embeddingModel = getMetadata(db, 'embedding_model') ?? ctx.embedder.modelIdentifier();
+      // Advisory only — omitted entirely when empty so the response shape is
+      // unchanged for the common case.
+      const warnings: ToolWarning[] = [];
+      const mismatch = languageMismatchWarning(db, embeddingModel);
+      if (mismatch) warnings.push(mismatch);
+
       return {
-        embeddingModel: getMetadata(db, 'embedding_model') ?? ctx.embedder.modelIdentifier(),
+        embeddingModel,
         embeddingDim: Number(getMetadata(db, 'embedding_dim') ?? ctx.embedder.dimensions()),
         provider: getMetadata(db, 'embedder_provider') ?? ctx.embedder.providerName(),
         notesTotal,
@@ -110,6 +118,7 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
         initError: ctx.initError instanceof Error
           ? `${ctx.initError.name}: ${ctx.initError.message}`
           : (ctx.initError !== undefined ? String(ctx.initError) : null),
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
   );

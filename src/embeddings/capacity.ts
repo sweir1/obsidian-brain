@@ -401,6 +401,19 @@ export function recordFailedChunk(
   ).run(chunkId, noteId, reason, errorMessage ?? null, Date.now());
 }
 
+/** The recorded failure reason for a chunk, or null if it isn't recorded as failed. */
+export function getFailedChunkReason(db: DatabaseHandle, chunkId: string): string | null {
+  const row = db.prepare('SELECT reason FROM failed_chunks WHERE chunk_id = ?').get(chunkId) as
+    | { reason: string }
+    | undefined;
+  return row?.reason ?? null;
+}
+
+/** Forget a recorded failure once the chunk (or note vector) has been embedded. */
+export function clearFailedChunk(db: DatabaseHandle, chunkId: string): void {
+  db.prepare('DELETE FROM failed_chunks WHERE chunk_id = ?').run(chunkId);
+}
+
 /**
  * Reduce the cached discovered_max_tokens for the embedder by recording
  * a lower bound inferred from a failed chunk's token count. The new

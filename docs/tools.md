@@ -5,7 +5,7 @@ description: All 19 MCP tools obsidian-brain exposes — arguments, behaviour, e
 
 # Tool reference
 
-19 tools, grouped by intent. Every tool description below includes a one-line Claude prompt you can copy-paste into chat to nudge routing in the right direction.
+All <!-- GENERATED:tool-count -->19<!-- /GENERATED:tool-count --> tools, grouped by intent. Every tool description below includes a one-line Claude prompt you can copy-paste into chat to nudge routing in the right direction.
 
 Tools marked **requires companion plugin** only work when the [companion Obsidian plugin](plugin.md) is installed and Obsidian is running. Every other tool works standalone against the vault on disk.
 
@@ -166,6 +166,8 @@ Create a new note with frontmatter and auto-index it. `title:` is auto-injected 
 
 Creating a note that matches an existing `[[ForwardRef]]` stub automatically repoints the stub's inbound edges to the real note and deletes the stub.
 
+The folder and title must stay inside the vault: `..`, drive letters and hidden folders such as `.obsidian` are refused, and a leading `/` means the vault root. On Windows, names Windows can't hold (`CON`, `NUL`, names ending in a dot or space) are refused too. Folders symlinked into the vault work, and tools follow such links wherever they point, as Obsidian does. An existing note is never overwritten. Dates passed as `YYYY-MM-DD` strings are written unquoted, so Obsidian reads them as dates.
+
 > *"Use `create_note` to create `Meetings/2026-04-21 standup.md` with tags `[meeting, standup]`."*
 
 ### `edit_note`
@@ -189,6 +191,8 @@ Modify an existing note. Six modes: `append`, `prepend`, `replace_window` (find-
 <!-- /GENERATED:tool:edit_note -->
 
 `patch_heading` responses include `removedLen` so callers can detect greedy trailing-heading consumption.
+
+`patch_frontmatter` changes only the property you name. The rest of the frontmatter stays exactly as written — dates stay `2026-11-29`, comments, quotes and key order are kept. If the frontmatter isn't valid YAML, the edit is refused instead of rewriting it.
 
 - `dryRun: true` → returns a unified diff + `previewId`; no file is mutated. Commit the preview with `apply_edit_preview({ previewId })`.
 - `edits: [...]` — bulk edit array applied atomically on a single file. All or nothing; error names the failing index if any edit fails.
@@ -234,7 +238,16 @@ Add a wiki-link between two notes plus a "why this connects" context sentence pl
 
 ### `move_note`
 
-Rename or move a note. All inbound wiki-links (`[[old]]`, `[[old|alias]]`, `![[old]]`, `[[old#heading]]`, `[[old^block]]`) are rewritten in place across every note that linked to the old stem; graph edges stay intact.
+Rename or move a note. Every link to it is rewritten in place, as Obsidian does when you rename a note in the app; graph edges stay intact:
+
+- wiki links — `[[old]]`, `[[old|alias]]`, `![[old]]`, `[[old#heading]]`, `[[old^block]]`, `[[Folder/old]]`
+- markdown links — `[text](Folder/old.md)`, relative (`../old.md`), `%20`-encoded or `<angle-bracketed>`, each kept in its own style
+- links in frontmatter properties, such as `related: "[[old]]"`
+- `.canvas` files — file cards and links inside text cards
+
+Notes in folders excluded from the index are updated too, since their links still work in Obsidian. When another note shares the moved note's name, a bare `[[old]]` is only rewritten in notes the index knows link to the moved one.
+
+The destination must stay inside the vault (no `..`, drive letters, or hidden folders like `.obsidian`), and an existing file there is never overwritten. If the note's `title:` property matched its old file name, only that line is updated.
 
 <!-- GENERATED:tool:move_note -->
 | Arg | Type | Description |
@@ -382,6 +395,7 @@ Response fields:
 - `lastReindexReasons` — the bootstrap's stated reasons for any reindex on last boot (e.g. model switch, prefix-strategy version bump, schema migration).
 - `reindexInProgress` — boolean; true while a background reindex is running.
 - `embedderReady`, `initError` — live ctx state; any startup failure surfaces in `initError` as `"Name: message"`.
+- `warnings` — present only when there is something to act on: an array of `{ code, message }`. Today: `language_mismatch`, when at least 20% of sampled notes don't look English but the active model is English-only (the `english*` presets, bge-*-en, MiniLM, mdbr-leaf, nomic-embed-text v1/v1.5, mxbai-embed-large). The message says to set `EMBEDDING_PRESET=multilingual` (or `multilingual-ollama` / `multilingual-openai`).
 
 > *"Use `index_status` to check whether semantic search is ready and see how many chunks were skipped in the last reindex."*
 

@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/obsidian-brain.svg)](https://www.npmjs.com/package/obsidian-brain)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Node ≥ 20](https://img.shields.io/node/v/obsidian-brain.svg)](package.json)
+[![Node ≥ 22.12](https://img.shields.io/node/v/obsidian-brain.svg)](package.json)
 [![GitHub stars](https://img.shields.io/github/stars/sweir1/obsidian-brain.svg?style=social)](https://github.com/sweir1/obsidian-brain)
 
 A standalone Node MCP server that gives Claude (and any other MCP client) **semantic search + knowledge graph + vault editing** over an Obsidian vault. Runs as one local stdio process — no plugin, no HTTP bridge, no API key, nothing hosted. Your vault content never leaves your machine.
@@ -17,7 +17,7 @@ A standalone Node MCP server that gives Claude (and any other MCP client) **sema
 - **Works without Obsidian running** — unlike Local REST API-based servers, obsidian-brain reads `.md` files directly from disk. Obsidian can be closed; your vault is just a folder.
 - **No Local REST API plugin required** — nothing to install inside Obsidian for the core experience.
 - **Chunk-level semantic search with RRF hybrid retrieval** — embeddings at markdown-heading granularity, fused with FTS5 BM25 via Reciprocal Rank Fusion. Finds the exact chunk, ranks on meaning.
-- **The only Obsidian MCP server with PageRank + Louvain + graph analytics** — ask for your vault's most influential notes, bridging notes, theme clusters. Nobody else ships this.
+- **Graph analytics built in** — PageRank, Louvain communities and shortest paths over your links: ask for your vault's most influential notes, the notes that bridge topics, or its theme clusters.
 - **Ollama provider for high-quality local embeddings** — switch to `qwen3-embedding:0.6b`, `nomic-embed-text`, `bge-m3`, etc. with one env var.
 - **llama.cpp / LM Studio / vLLM / TEI support** — point `EMBEDDING_PROVIDER=llamacpp` at any OpenAI-compatible `/v1/embeddings` server and use the GGUF weights you already have.
 - **All in one `npx` install** — no clone, no build, no API key, no hosted endpoint. Vault content never leaves your machine.
@@ -66,7 +66,7 @@ Quit Claude Desktop (⌘Q on macOS) and relaunch. That's it.
 
 ## What you get
 
-19 MCP tools grouped by intent:
+obsidian-brain has <!-- GENERATED:tool-count -->19<!-- /GENERATED:tool-count --> MCP tools, grouped by intent:
 
 - **Find & read** — `search`, `list_notes`, `read_note`
 - **Understand the graph** — `find_connections`, `find_path_between`, `detect_themes`, `rank_notes`
@@ -103,7 +103,7 @@ Retrieval and writes both go through a SQLite index: reads are microsecond-cheap
 
 An optional Obsidian plugin at [`sweir1/obsidian-brain-plugin`](https://github.com/sweir1/obsidian-brain-plugin) exposes live Obsidian runtime state — active editor, Dataview results, Bases rows — over a localhost HTTP endpoint. When installed and Obsidian is running, `active_note`, `dataview_query`, and `base_query` light up. Install via BRAT with repo ID `sweir1/obsidian-brain-plugin`.
 
-Ship plugin and server at the **same major.minor** — server v1.7.x pairs with plugin v1.7.x. Patch-version drift is fine.
+Keep the plugin's **major.minor version the same as the server's**. Patch versions can differ.
 
 → Security model, capability handshake, Dataview / Bases feature coverage: [Companion plugin](docs/plugin.md)
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { readdir, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
+import { listVaultDir } from '../vault/walk.js';
 import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
@@ -16,7 +17,7 @@ import { extractWikiLinks, isAttachmentLink } from '../vault/wiki-links.js';
  * resolution already happened at index time (unresolved targets live as
  * `_stub/<name>.md` nodes with `frontmatter._stub: true`), so every graph
  * check is a SQL query. Only `index_drift` touches the disk, and only via
- * `readdir` + `stat`.
+ * the shared folder lister (`src/vault/walk.ts`) + `stat`.
  */
 
 export const HEALTH_CHECKS = [
@@ -255,20 +256,15 @@ const NO_EXCLUDED_NOTES: ExcludedNotes = { paths: new Set(), resolves: () => fal
 async function collectExcludedNotes(vaultPath: string, ig: VaultIgnore): Promise<ExcludedNotes> {
   if (ig.empty) return NO_EXCLUDED_NOTES;
   const paths = new Set<string>();
+  const visited = new Set<string>();
   const walk = async (rel: string, excludedAbove: boolean): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(join(vaultPath, rel), { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await listVaultDir(vaultPath, rel, visited, { missingOk: true });
     for (const entry of entries) {
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      if (isBuiltinExcluded(relPath, entry.isDirectory())) continue;
-      if (entry.isDirectory()) {
+      if (isBuiltinExcluded(relPath, entry.isDirectory)) continue;
+      if (entry.isDirectory) {
         await walk(relPath, excludedAbove || ig.isUserExcluded(relPath, true));
-      } else if (entry.name.endsWith('.md') && (excludedAbove || ig.isUserExcluded(relPath, false))) {
+      } else if (entry.isFile && entry.name.endsWith('.md') && (excludedAbove || ig.isUserExcluded(relPath, false))) {
         paths.add(relPath);
       }
     }
@@ -301,21 +297,16 @@ interface AttachmentIndex {
 async function walkAttachments(vaultPath: string): Promise<AttachmentIndex> {
   const paths = new Set<string>();
   const names = new Set<string>();
+  const visited = new Set<string>();
   const walk = async (rel: string): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(join(vaultPath, rel), { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    const entries = await listVaultDir(vaultPath, rel, visited, { missingOk: true });
     for (const entry of entries) {
       if (entry.name.startsWith('.')) continue;
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
+      if (entry.isDirectory) {
         if (entry.name !== 'attachments' && EXCLUDED_DIRS.has(entry.name)) continue;
         await walk(relPath);
-      } else if (!entry.name.toLowerCase().endsWith('.md')) {
+      } else if (entry.isFile && !entry.name.toLowerCase().endsWith('.md')) {
         paths.add(relPath.toLowerCase());
         names.add(entry.name.toLowerCase());
       }
@@ -636,23 +627,18 @@ function isExcludedSegment(segment: string, isDir: boolean): boolean {
 /** Markdown files the indexer would pick up, as vault-relative paths → mtimeMs. */
 async function walkVault(vaultPath: string, subdir: string, ig: VaultIgnore): Promise<Map<string, number>> {
   const out = new Map<string, number>();
+  const visited = new Set<string>();
   const walk = async (rel: string): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(join(vaultPath, rel), { withFileTypes: true });
-    } catch (err) {
-      // A scope that doesn't exist on disk (or a dir removed mid-walk) is an
-      // empty subtree, not a failure.
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      throw err;
-    }
+    // A scope that doesn't exist on disk (or a dir removed mid-walk) is an
+    // empty subtree, not a failure.
+    const entries = await listVaultDir(vaultPath, rel, visited, { missingOk: true });
     for (const entry of entries) {
-      if (isExcludedSegment(entry.name, entry.isDirectory())) continue;
+      if (isExcludedSegment(entry.name, entry.isDirectory)) continue;
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
-      if (ig.isUserExcluded(relPath, entry.isDirectory())) continue;
-      if (entry.isDirectory()) {
+      if (ig.isUserExcluded(relPath, entry.isDirectory)) continue;
+      if (entry.isDirectory) {
         await walk(relPath);
-      } else if (entry.name.endsWith('.md')) {
+      } else if (entry.isFile && entry.name.endsWith('.md')) {
         try {
           out.set(relPath, (await stat(join(vaultPath, relPath))).mtimeMs);
         } catch (err) {

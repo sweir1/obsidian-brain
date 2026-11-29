@@ -35,7 +35,7 @@ Download `main.js` + `manifest.json` from the [latest release](https://github.co
 
 ## Version compatibility
 
-**Rule of thumb:** install the **same major.minor** on both sides — server `v1.7.x` pairs with plugin `v1.7.x`. Patch-version drift (e.g. server `1.7.5` + plugin `1.7.0`) is fine. Other combinations often work thanks to capability gating — the plugin advertises its supported routes in `discovery.json` and the server fails loudly with a clean "this capability isn't available" error if a required capability is missing — but aren't explicitly tested and aren't guaranteed. If you mix and something breaks, upgrade the lagging side.
+**Rule of thumb:** keep the plugin's **major.minor version the same as the server's**. Patch versions can differ — a plugin a few patch releases behind or ahead of the server is fine. Other combinations often work thanks to capability gating — the plugin advertises its supported routes in `discovery.json` and the server fails loudly with a clean "this capability isn't available" error if a required capability is missing — but aren't explicitly tested and aren't guaranteed. If you mix and something breaks, upgrade the lagging side.
 
 ## Which tools require it
 
@@ -45,7 +45,7 @@ Download `main.js` + `manifest.json` from the [latest release](https://github.co
 | `dataview_query` | yes | Runs a DQL query via the Dataview plugin. See [Dataview](#dataview) below. |
 | `base_query` | yes (Obsidian ≥ 1.10.0, Bases core plugin enabled) | Evaluates an Obsidian Bases `.base` file. See [Bases](#bases) below. |
 
-Every other tool (`search`, `read_note`, `list_notes`, `find_connections`, `find_path_between`, `detect_themes`, `rank_notes`, `create_note`, `edit_note`, `apply_edit_preview`, `link_notes`, `move_note`, `delete_note`, `reindex`) works standalone with or without the plugin.
+Every other tool (<!-- GENERATED:standalone-tools -->`search`, `read_note`, `list_notes`, `find_connections`, `find_path_between`, `detect_themes`, `rank_notes`, `create_note`, `edit_note`, `apply_edit_preview`, `link_notes`, `move_note`, `delete_note`, `reindex`, `index_status`, `vault_health`<!-- /GENERATED:standalone-tools -->) works standalone with or without the plugin.
 
 When the plugin is absent or unreachable, the plugin-dependent tools return an error containing the install instructions verbatim — the rest of the server keeps working normally.
 

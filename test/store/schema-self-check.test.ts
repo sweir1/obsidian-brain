@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { openDb, selfCheckSchema, initSchema, type DatabaseHandle } from '../../src/store/db.js';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { openDb, selfCheckSchema, type DatabaseHandle } from '../../src/store/db.js';
 
 const EXPECTED_CAPABILITY_COLS = ['embedder_id', 'model_hash', 'advertised_max_tokens', 'discovered_max_tokens', 'discovered_at', 'method'];
 const EXPECTED_FAILED_COLS = ['chunk_id', 'note_id', 'reason', 'error_message', 'failed_at'];

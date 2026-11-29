@@ -127,7 +127,7 @@ describe('CLI help-text snapshots', () => {
       Options:
         -l, --limit <n>    Max results (default: 10)
         -m, --mode <mode>  hybrid (RRF-fused, the production default) | semantic |
-                           fulltext (default: \"hybrid\")
+                           fulltext (default: "hybrid")
         -h, --help         display help for command
       "
     `);
@@ -230,7 +230,7 @@ describe('CLI help-text snapshots', () => {
     expect(help).toMatchInlineSnapshot(`
       "Usage: obsidian-brain models prefetch [options] [preset]
 
-      Warm the HF cache for a preset's model. Defaults to the \"english\" preset.
+      Warm the HF cache for a preset's model. Defaults to the "english" preset.
 
       Options:
         -h, --help  display help for command

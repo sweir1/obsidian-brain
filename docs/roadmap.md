@@ -28,7 +28,7 @@ Listed so they're answered, not silently dropped — these are working as design
 - **D1 — `nodes.content` stored verbatim alongside `chunks.content`.** ~40 MB doubling on a 10k-note vault. Joining-on-read is slower than the current denormalised layout; the disk overhead is acceptable.
 - **D2 — two parallel vec0 indexes (note-level + chunk-level).** Powers `unique:notes` vs `unique:chunks` search modes; both are real product features with different recall semantics. Collapsing to one would lose a feature.
 - **O6 — boot-time probe of Ollama liveness.** Already addressed via `/api/show` + `/api/tags` calls inside `OllamaEmbedder.init()`. The remaining "fail-loudly-at-boot-if-daemon-down" pattern is partial because the design intentionally lets handshake complete and surfaces the error per-tool-call (so MCP transport stays alive even when Ollama isn't).
-- **S3 — `discoveredMaxTokens` vs `advertisedMaxTokens` divergence.** Two-field design is intentional: advertised is from `tokenizer_config.json`, discovered is empirically tested with reserved special tokens. Documenting the difference is a v1.7.21 polish item under D3/D4.
+- **S3 — `discoveredMaxTokens` vs `advertisedMaxTokens` divergence.** Two-field design is intentional: advertised is from `tokenizer_config.json`, discovered is empirically tested with reserved special tokens. The difference is documented in [Architecture → `embedder_capability`](architecture.md#embedder_capability).
 - **S4 — no `model_info(preset)` MCP tool.** The CLI's `models check` covers this. Adding an MCP variant would duplicate without a real client need.
 - **V3 — companion-plugin error message truncated.** The truncation is the harness's display logic, not the server's stderr. Server error string is fine; consumer should adapt.
 
@@ -44,7 +44,7 @@ Pairs with plugin v1.9.0.
 
 #### Audit items needing more than a patch
 
-These v1.7.18-audit items need schema migrations, new tools, or a multi-tool refactor — not appropriate for v1.7.x patch releases. Bundled here.
+These audit items need schema migrations, new tools, or a multi-tool refactor — too big for a patch release. Bundled here.
 
 - **C2 / C3 — `failed_chunks` audit-table gap.** Notes that produce zero chunks bypass the audit table entirely (the table only records embedding *attempts* that errored), so `failedChunksTotal: 0` even when 108 notes are silently absent. Add a `reasonCode` column on `failed_chunks` (values: `no-embeddable-content`, `tokenizer-rejected`, `embedder-error`, `produced-zero-chunks`) so every "this note isn't indexed" case has a machine-readable cause. Ship alongside a new MCP tool `list_missing_embeddings({limit?})` so clients don't have to read `kg.db` directly to find which notes are missing. Tool count: +1 (22 if both v1.9.0 tools above also land).
 - **C11 — multilingual-quality silently dropped 6 chunks.** Symptom of C2/C3: same fix surfaces them. The chunker proactively detects transformers.js#267 candidates pre-embed and discards them without recording. The new `produced-zero-chunks` reasonCode makes them visible.
@@ -64,7 +64,7 @@ Pairs with plugin v1.10.0 (alignment, no plugin code changes).
 Revisit when user demand (resource cost, install friction) actually surfaces. None of the below is committed or dated.
 
 - **Multi-client daemon mode.** One long-running daemon + per-client stdio-proxy shims. Shared embedder + watcher + SQLite. Saves ~200 MB RAM per extra MCP client. Needs: daemon lifecycle (auto-start, health, restart), Unix socket transport (Windows: named pipe), graceful upgrade, per-client auth. Worth it only when running 3+ simultaneous MCP clients is common.
-- **Community plugin registry submission.** PR `obsidian-brain-plugin` to [`obsidianmd/obsidian-releases`](https://github.com/obsidianmd/obsidian-releases) for one-click install from Obsidian's in-app Community Plugins browser (no BRAT required). Wait until the plugin's endpoint surface has stabilised (post-v1.6.0 at earliest); registry review is 1–2 weeks and re-submitting after every API change is friction.
+- **Community plugin registry submission.** PR `obsidian-brain-plugin` to [`obsidianmd/obsidian-releases`](https://github.com/obsidianmd/obsidian-releases) for one-click install from Obsidian's in-app Community Plugins browser (no BRAT required). Wait until the plugin's endpoint surface has stabilised (the Bases evaluation work above is the last planned change to it); registry review is 1–2 weeks and re-submitting after every API change is friction.
 - **Dynamic Templater-style tool registration.** If the companion plugin is installed + Templater is enabled, scan the user's templates and register each as a typed MCP tool (parsing `tp.user.askString("X")` prompts into Zod schemas). Lets "Claude, make me a meeting note" become `meeting_notes({title, attendees, date})` with validation. High ceiling, niche audience.
 - **Optional git integration** for write auditing. If the vault is a git repo, each agent-initiated edit becomes a commit with attribution (`agent: claude, tool: edit_note, note: X`). Auditable + recoverable. Opt-in config flag so non-git users are unaffected.
 

@@ -8,7 +8,7 @@ import {
   betweennessCentralityNormalized,
 } from '../graph/centrality.js';
 import { getCommunity } from '../store/communities.js';
-import type { GraphInstance } from '../graph/graphology-compat.js';
+import type { GraphInstance, ReadonlyGraph } from '../graph/graphology-compat.js';
 import { Graph } from '../graph/graphology-compat.js';
 
 interface RankedEntry {
@@ -17,7 +17,7 @@ interface RankedEntry {
   score: number;
 }
 
-function filterToCommunity(g: GraphInstance, nodeIds: Set<string>): GraphInstance {
+function filterToCommunity(g: ReadonlyGraph, nodeIds: Set<string>): GraphInstance {
   const out = new Graph({ multi: false, type: 'undirected' });
   g.forEachNode((id, attrs) => {
     if (nodeIds.has(id)) out.addNode(id, attrs);
@@ -57,7 +57,8 @@ export function registerRankNotesTool(server: McpServer, ctx: ServerContext): vo
         inCounts[id] = directed.inNeighbors(id).length;
       });
 
-      let g = kg.toUndirected();
+      // Shared, cached projection — read-only; the theme filter builds a new graph.
+      let g: ReadonlyGraph = kg.toUndirected();
 
       if (themeId !== undefined) {
         const community = getCommunity(ctx.db, themeId);

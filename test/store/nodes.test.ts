@@ -214,7 +214,7 @@ describe('store/nodes', () => {
       // Stub prepare to return a statement that throws the known RangeError
       const realPrepare = db.prepare.bind(db);
       let callCount = 0;
-      db.prepare = (sql: string) => {
+      db.prepare = ((sql: string) => {
         const stmt = realPrepare(sql);
         // Intercept the main INSERT (contains 'ON CONFLICT') to simulate driver error
         if (sql.includes('ON CONFLICT')) {
@@ -229,7 +229,7 @@ describe('store/nodes', () => {
           }
         }
         return stmt;
-      };
+      }) as typeof db.prepare;
 
       const node = { id: 'bad-node.md', title: 'Bad', content: 'x', frontmatter: {} };
       let thrown: Error | undefined;
