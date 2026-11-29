@@ -13,7 +13,7 @@ const BASE = 'http://127.0.0.1:8082';
 /** A unit vector of length `dim`, so the defensive normaliser is a no-op and
  *  assertions can compare returned values against what was sent. */
 function unitVector(dim: number): number[] {
-  const v = new Array<number>(dim).fill(0);
+  const v: number[] = Array.from({ length: dim }, () => 0);
   v[0] = 1;
   return v;
 }

@@ -60,7 +60,7 @@ describe('Search', () => {
       // Seed one chunk per node so semanticChunks() works in hybrid+chunks tests.
       const chunk = fakeChunk(0, `${node.title} heading`, node.content);
       const rowid = upsertChunkRow(db, node.id, chunk);
-      const chunkEmb = await embedder.embed(chunk.content, 'passage');
+      const chunkEmb = await embedder.embed(chunk.content, 'document');
       upsertChunkVector(db, rowid, chunkEmb);
     }
   }, 120_000);

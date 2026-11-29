@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { promises as fs } from 'node:fs';
-import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
 import { runBackgroundReindex } from './background-reindex.js';
 import type { ServerContext } from '../context.js';
 import { previewStore } from './preview-store.js';
+import { resolveVaultPath } from '../vault/paths.js';
+import { writeFileAtomic } from '../vault/fs-atomic.js';
 
 export function registerApplyEditPreviewTool(server: McpServer, ctx: ServerContext): void {
   registerTool(
@@ -21,7 +22,7 @@ export function registerApplyEditPreviewTool(server: McpServer, ctx: ServerConte
         );
       }
 
-      const abs = join(ctx.config.vaultPath, preview.path);
+      const { abs } = resolveVaultPath(ctx.config.vaultPath, preview.path, 'note');
       const currentContent = await fs.readFile(abs, 'utf-8');
       if (currentContent !== preview.originalContent) {
         throw new Error(
@@ -29,9 +30,7 @@ export function registerApplyEditPreviewTool(server: McpServer, ctx: ServerConte
         );
       }
 
-      const tmp = `${abs}.tmp`;
-      await fs.writeFile(tmp, preview.proposedContent, 'utf-8');
-      await fs.rename(tmp, abs);
+      await writeFileAtomic(abs, preview.proposedContent);
 
       previewStore.delete(args.previewId);
 

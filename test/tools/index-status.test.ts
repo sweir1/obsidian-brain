@@ -19,6 +19,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { openDb, type DatabaseHandle } from '../../src/store/db.js';
 import { upsertNode } from '../../src/store/nodes.js';
+import { setMetadata } from '../../src/store/metadata.js';
 import { registerIndexStatusTool } from '../../src/tools/index-status.js';
 import { InstantMockEmbedder } from '../helpers/mock-embedders.js';
 import { makeMockServer, unwrap } from '../helpers/mock-server.js';
@@ -281,5 +282,55 @@ describe('tools/index_status', () => {
     expect(result.embeddingModel).toBe('mock/instant');
     expect(result.provider).toBe('mock');
     expect(result.embeddingDim).toBe(384);
+  });
+
+  describe('language_mismatch warning', () => {
+    const CROATIAN =
+      'Danas sam cijeli dan radio na projektu i nisam stigao završiti sve što sam planirao. ' +
+      'Sutra ću se probati fokusirati na najvažnije zadatke, a ostatak ću prebaciti na sljedeći tjedan.';
+    const ENGLISH =
+      'I spent most of the afternoon reading about how the brain consolidates memories during sleep, ' +
+      'and it is clear that the hippocampus replays recent experiences while we rest.';
+
+    function seed(content: string, n = 3): void {
+      for (let i = 0; i < n; i++) upsertNode(db, { id: `n${i}.md`, title: `n${i}`, content, frontmatter: {} });
+    }
+
+    async function status(): Promise<Record<string, unknown>> {
+      const { server, registered } = makeMockServer();
+      registerIndexStatusTool(server, buildCtx(db));
+      return unwrap(await registered[0].cb({}));
+    }
+
+    it('non-English notes + English-only stored model → warnings[0] is language_mismatch', async () => {
+      seed(CROATIAN);
+      setMetadata(db, 'embedding_model', 'Xenova/bge-small-en-v1.5');
+      const result = await status();
+      expect(result.warnings).toEqual([
+        {
+          code: 'language_mismatch',
+          message: expect.stringMatching(
+            /^Most of your notes don't look English .*English-only model \(Xenova\/bge-small-en-v1\.5\).*EMBEDDING_PRESET=multilingual/,
+          ),
+        },
+      ]);
+    });
+
+    it('English notes + English-only model → no warnings field', async () => {
+      seed(ENGLISH);
+      setMetadata(db, 'embedding_model', 'Xenova/bge-small-en-v1.5');
+      expect(await status()).not.toHaveProperty('warnings');
+    });
+
+    it('non-English notes + multilingual model → no warnings field', async () => {
+      seed(CROATIAN);
+      setMetadata(db, 'embedding_model', 'Xenova/multilingual-e5-small');
+      expect(await status()).not.toHaveProperty('warnings');
+    });
+
+    it('non-English notes + unrecognised model (mock) → no warnings field', async () => {
+      seed(CROATIAN);
+      expect(await status()).not.toHaveProperty('warnings');
+    });
   });
 });

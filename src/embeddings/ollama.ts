@@ -2,6 +2,7 @@ import type { Embedder, EmbedderMetadata } from './types.js';
 import { DEFAULT_OLLAMA_MODEL } from './presets.js';
 import { debugLog } from '../util/debug-log.js';
 import { logger } from '../util/logger.js';
+import { fetchWithRetry, mapWithConcurrency } from './request.js';
 
 /**
  * v1.7.22 (O3/N2): Discriminated union of lifecycle states for an
@@ -451,6 +452,26 @@ export class OllamaEmbedder implements Embedder {
     }
   }
 
+  /**
+   * Embed several texts. Ollama's `/api/embeddings` takes one prompt per
+   * request, so the batch is sent as up to `BATCH_CONCURRENCY` concurrent
+   * requests, which the server runs in parallel up to its
+   * `OLLAMA_NUM_PARALLEL` slots. Each request is exactly what `embed()`
+   * sends, so the vectors are identical to the one-at-a-time path.
+   *
+   * `/api/embed` (which accepts `input: string[]`) is deliberately not used:
+   * it returns L2-normalised vectors and silently truncates over-long input
+   * by default, so switching would change every stored vector and turn
+   * "too long" chunk failures into silent truncation.
+   */
+  async embedBatch(texts: string[], taskType: 'document' | 'query' = 'document'): Promise<Float32Array[]> {
+    return mapWithConcurrency(texts, OllamaEmbedder.BATCH_CONCURRENCY, (text) => this.embed(text, taskType));
+  }
+
+  /** Max concurrent `/api/embeddings` requests issued by `embedBatch()`.
+   *  Matches the upper end of Ollama's automatic `OLLAMA_NUM_PARALLEL`. */
+  private static readonly BATCH_CONCURRENCY = 4;
+
   private async embedInner(text: string, taskType: 'document' | 'query'): Promise<Float32Array> {
     // Prefix resolution. Ollama itself does NOT auto-apply prefixes — its
     // `/api/embeddings` template is `{{ .Prompt }}`, pass-through. The
@@ -488,7 +509,7 @@ export class OllamaEmbedder implements Embedder {
     // `replaceAll` (not `replace`) is required: multi-`{text}` templates
     // exist in the wild.
     const prompt = prefix.includes('{text}') ? prefix.replaceAll('{text}', text) : prefix + text;
-    const res = await fetch(`${this.baseUrl}/api/embeddings`, {
+    const res = await fetchWithRetry(`${this.baseUrl}/api/embeddings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

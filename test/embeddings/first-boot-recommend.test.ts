@@ -303,3 +303,72 @@ describe('autoRecommendPreset — O8 Ollama-aware multilingual recommendation', 
     }
   });
 });
+
+// The heuristic asks "is this English?", not "is this Latin script?" — the
+// classifier itself is covered in language.test.ts; these pin the wiring.
+describe('autoRecommendPreset — non-English Latin-script and other scripts', () => {
+  const CROATIAN =
+    'Danas sam cijeli dan radio na projektu i nisam stigao završiti sve što sam planirao. ' +
+    'Sutra ću se probati fokusirati na najvažnije zadatke, a ostatak ću prebaciti na sljedeći tjedan.';
+  const ENGLISH =
+    'I spent most of the afternoon reading about how the brain consolidates memories during sleep, ' +
+    'and it is clear that the hippocampus replays recent experiences while we rest.';
+
+  beforeEach(() => {
+    // Keep the Ollama probe offline and deterministic.
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+  });
+
+  it('Croatian vault → multilingual, reason names the Latin-script split', async () => {
+    const vaultPath = makeTempVault({ 'a.md': CROATIAN, 'b.md': CROATIAN, 'c.md': ENGLISH });
+    try {
+      const result = await autoRecommendPreset({}, vaultPath, undefined);
+      expect(result.preset).toBe('multilingual');
+      expect(result.reason).toBe(
+        'vault scan (2 of 3 classifiable notes (67%) look non-English (0 non-Latin script, 2 Latin-script non-English))',
+      );
+    } finally {
+      cleanVault(vaultPath);
+    }
+  });
+
+  it.each([
+    ['Korean', '오늘은 하루 종일 프로젝트 작업을 했다. 생각보다 진행이 느려서 내일은 가장 중요한 일부터 먼저 끝내려고 한다.'],
+    ['Greek', 'Σήμερα διάβασα για την ιστορία της αρχαίας Αθήνας και τη γέννηση της δημοκρατίας.'],
+  ])('%s vault (scripts the old range table missed) → multilingual', async (_l, text) => {
+    const vaultPath = makeTempVault({ 'note.md': text });
+    try {
+      expect((await autoRecommendPreset({}, vaultPath, undefined)).preset).toBe('multilingual');
+    } finally {
+      cleanVault(vaultPath);
+    }
+  });
+
+  it('frontmatter and code in English notes do not affect the verdict', async () => {
+    const vaultPath = makeTempVault({
+      'note.md': `---\ntitle: Notizen\n---\n${ENGLISH}\n\n\`\`\`js\nconst die = das.und(der);\n\`\`\`\n`,
+    });
+    try {
+      expect((await autoRecommendPreset({}, vaultPath, undefined)).preset).toBe('english');
+    } finally {
+      cleanVault(vaultPath);
+    }
+  });
+
+  it('notes excluded by .obsidianbrainignore are not sampled', async () => {
+    const vaultPath = makeTempVault({
+      '.obsidianbrainignore': 'Archive/\n',
+      'Archive/a.md': CROATIAN,
+      'Archive/b.md': CROATIAN,
+      'Archive/c.md': CROATIAN,
+      'live.md': ENGLISH,
+    });
+    try {
+      const result = await autoRecommendPreset({}, vaultPath, undefined);
+      expect(result.preset).toBe('english');
+      expect(result.reason).toMatch(/0 of 1 classifiable notes/);
+    } finally {
+      cleanVault(vaultPath);
+    }
+  });
+});

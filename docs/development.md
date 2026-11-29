@@ -31,7 +31,7 @@ obsidian-brain/
 │   ├── config.ts              # env parsing
 │   ├── tools/                 # one file per MCP tool
 │   ├── store/                 # SQLite schema + CRUD
-│   ├── embeddings/            # Xenova model wrapper
+│   ├── embeddings/            # embedders (transformers.js, Ollama, OpenAI-compatible) + chunker
 │   ├── graph/                 # graphology + analytics
 │   ├── vault/                 # read/write/edit .md files
 │   ├── search/                # semantic + FTS
@@ -48,7 +48,10 @@ obsidian-brain/
 |---|---|
 | `npm run build` | Compile TypeScript to `dist/`. |
 | `npm test` | Run vitest unit tests. |
+| `npm run typecheck` | Type-check `src/` and `test/` together (`tsconfig.test.json`). `npm run build` only checks `src/`, and vitest strips types without checking them. |
+| `npm run lint` | Lint with [oxlint](https://oxc.rs/docs/guide/usage/linter.html) (config in `.oxlintrc.json`); warnings fail. Used instead of typescript-eslint, which doesn't support TypeScript 7. |
 | `npm run smoke` | End-to-end MCP smoke test against a throwaway temp vault. |
 | `npm run dev` | Run the server directly via `tsx` (no build step — handy for iteration). |
-| `npm run preflight` | Mirror the CI gate locally (gen-docs --check, gen-tools-docs --check, gen-readme-recent --check, check-plugin, check-env-vars, build, test:coverage, test:python, prefetch native-loader (dry-run), smoke, docs:build --strict, codespell). |
+| `npm run preflight` | Mirror the CI gate locally: <!-- GENERATED:preflight-steps-inline -->gen-docs (check), gen-tools-docs (check), gen-readme-recent (check), gen-facts (check), check-plugin, check-env-vars, build (tsc), typecheck (src + tests), lint (oxlint), tests + coverage, prefetch native-loader (dry-run), test:python (build-seed), smoke (MCP client), docs:build (strict), codespell<!-- /GENERATED:preflight-steps-inline -->. |
+| `npm run gen-facts` | Refresh the counts and lists the docs repeat (tools, presets, preflight steps, tables) from the code. `--check` fails on drift; preflight runs it. |
 | `python3 scripts/build-seed.py` | Regenerate `data/seed-models.json` from MTEB's Python registry (zero HF API calls). Requires `pip install 'mteb>=2.12,<3'` once. Auto-runs at every release in `release.yml`; rarely needs running locally. Completes in ~5 seconds. |

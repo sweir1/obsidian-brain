@@ -116,11 +116,16 @@ export function buildStemLookup(allPaths: string[]): Map<string, string[]> {
  *
  * Preserves the four decoration forms in all cases:
  *   `[[x|alias]]`, `![[x]]`, `[[x#heading]]`, `[[x^block]]`.
+ *
+ * `pathQualifiedOnly` skips bare-stem links (`[[x]]`). Use it when the file
+ * isn't known to link to `oldPath`: in a vault with two notes called `x`,
+ * a bare `[[x]]` may mean the other one.
  */
 export function rewriteWikiLinks(
   markdown: string,
   oldPath: string,
   newPath: string,
+  opts: { pathQualifiedOnly?: boolean } = {},
 ): { text: string; occurrences: number } {
   const oldStem = oldPath.replace(/\.md$/, '').split('/').pop() ?? '';
   const oldPathNoExt = oldPath.replace(/\.md$/, '');
@@ -133,7 +138,7 @@ export function rewriteWikiLinks(
   const text = markdown.replace(pattern, (full, bang, stem, suffix, alias) => {
     const trimmed = stem.trim();
     let replacement: string | null = null;
-    if (trimmed === oldStem) {
+    if (trimmed === oldStem && !opts.pathQualifiedOnly) {
       // Bare-stem match: only rewrite when the stem itself changed. A
       // cross-folder-only move leaves bare-stem references resolving
       // correctly on their own.

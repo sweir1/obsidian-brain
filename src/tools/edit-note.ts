@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { promises as fs } from 'node:fs';
-import { join } from 'node:path';
+import { resolveVaultPath } from '../vault/paths.js';
 import { randomUUID } from 'node:crypto';
 import { createPatch } from 'diff';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -105,7 +105,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
 
         // dryRun + edits: compute final state, store preview, return without writing.
         if (args.dryRun === true) {
-          const abs = join(ctx.config.vaultPath, first.nodeId);
+          const { abs } = resolveVaultPath(ctx.config.vaultPath, first.nodeId, 'note');
           let original: string;
           try {
             original = await fs.readFile(abs, 'utf-8');
@@ -182,7 +182,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
 
       // --- dryRun branch: compute diff, store preview, return without writing ---
       if (args.dryRun === true) {
-        const abs = join(ctx.config.vaultPath, first.nodeId);
+        const { abs } = resolveVaultPath(ctx.config.vaultPath, first.nodeId, 'note');
         let original: string;
         try {
           original = await fs.readFile(abs, 'utf-8');

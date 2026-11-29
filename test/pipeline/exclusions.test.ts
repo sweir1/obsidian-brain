@@ -146,11 +146,11 @@ describe('single-note paths', () => {
   it('create_note into an excluded folder writes the file but leaves it out of the index', () => {
     setIgnoreFile('Claude outputs/\n');
     const writer = new VaultWriter(vault, db);
-    const rel = writer.createNode({ title: 'Made by tool', directory: 'Claude outputs', content: 'x' });
+    const rel = writer.createNode({ title: 'Made by tool', directory: 'Claude outputs', frontmatter: {}, content: 'x' });
     expect(existsSync(join(vault, rel))).toBe(true);
     expect(getNode(db, rel)).toBeUndefined();
     // Control: the same call elsewhere is indexed.
-    const ok = writer.createNode({ title: 'Kept', directory: 'Projects', content: 'x' });
+    const ok = writer.createNode({ title: 'Kept', directory: 'Projects', frontmatter: {}, content: 'x' });
     expect(getNode(db, ok)).toBeDefined();
   });
 

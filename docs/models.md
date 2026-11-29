@@ -14,7 +14,7 @@ Use `EMBEDDING_PRESET` to choose a named model without memorising Hugging Face p
 | Preset | Model | Dim | Size | License | Notes |
 |---|---|---|---|---|---|
 | `english` *(default)* | `Xenova/bge-small-en-v1.5` | 384 | ~34 MB | MIT | English, asymmetric (BGE-style — `Represent this sentence for searching relevant passages: ` on queries; empty on documents — applied automatically). Best retrieval under a ~60 MB budget. |
-| `english-fast` | `MongoDB/mdbr-leaf-ir` | 768 | ~22 MB | Apache-2.0 | Retrieval-tuned 23M-param distillation of `mxbai-embed-large-v1` (Matryoshka student). Asymmetric — `Represent this sentence for searching relevant passages: ` query prefix applied automatically. Sister model `MongoDB/mdbr-leaf-mt` is for general/clustering; `-ir` is what we wire here for RAG. v1.7.4: replaced `Xenova/paraphrase-MiniLM-L3-v2`. |
+| `english-fast` | `MongoDB/mdbr-leaf-ir` | 768 | ~22 MB | Apache-2.0 | Retrieval-tuned 23M-param distillation of `mxbai-embed-large-v1` (Matryoshka student). Asymmetric — `Represent this sentence for searching relevant passages: ` query prefix applied automatically. Sister model `MongoDB/mdbr-leaf-mt` is for general/clustering; `-ir` is what we wire here for RAG. |
 | `english-quality` | `Xenova/bge-base-en-v1.5` | 768 | ~110 MB | MIT | Highest English CPU quality. Asymmetric. Over the default size budget but worth it when you have the RAM / disk. |
 | `multilingual` | `Xenova/multilingual-e5-small` | 384 | ~135 MB | MIT | 94 languages. Asymmetric (E5 prefixes auto-applied). |
 | `multilingual-quality` | `Xenova/multilingual-e5-base` | 768 | ~279 MB | MIT | Highest-quality multilingual preset via transformers.js (no Ollama needed) — but see [KNOWN ISSUES](#known-issues) below. Asymmetric. |
@@ -121,8 +121,8 @@ npx obsidian-brain models check Alibaba-NLP/gte-modernbert-base
 
 | Command | What it does |
 |---|---|
-| `models list [--all] [--filter <q>]` | Lists the 7 presets by default. `--all` surfaces every entry in the bundled seed (~348 models). `--filter` narrows by id substring. Zero network calls. |
-| `models recommend` | Scans your vault and recommends `english` or `multilingual` based on non-Latin character ratio |
+| `models list [--all] [--filter <q>]` | Lists the <!-- GENERATED:preset-count -->7<!-- /GENERATED:preset-count --> presets by default. `--all` surfaces every entry in the bundled seed (several hundred models). `--filter` narrows by id substring. Zero network calls. |
+| `models recommend` | Scans your vault and recommends `english` or a multilingual preset based on whether your notes look English (non-Latin scripts and non-English Latin-script prose both count) |
 | `models prefetch [preset]` | Downloads ONNX weights for a preset's model so first `index` doesn't pay download cost |
 | `models check <id>` | Fetches HF metadata directly (~2s). Skips the cache/seed chain — always live HF. Add `--load` to also download + load. |
 | `models add <id>` | Register a new model not in the seed (writes to `~/.config/obsidian-brain/model-overrides.json`). Refuses if id already in seed or overrides |

@@ -41,7 +41,7 @@ Per-file debounce is keyed by path. If you save `Note A.md` three times in a sec
 
 Community debounce is separate because Louvain runs over the entire graph and dominates cost on large vaults. Running it after every single file change would thrash; running it once per minute keeps `detect_themes` responsive without making per-file reindex slow.
 
-Flow: Obsidian saves file → chokidar `change` event → 3 s per-file debounce → `indexSingleNote` (`src/pipeline/indexer.ts:indexSingleNote`) parses, embeds, upserts → community flag set dirty → 60 s later Louvain re-runs and clears the flag.
+Flow: Obsidian saves file → chokidar `change` event → 3 s per-file debounce → `indexSingleNote` (`IndexPipeline.indexSingleNote()` in `src/pipeline/indexer/index.ts`) parses, embeds, upserts → community flag set dirty → 60 s later Louvain re-runs and clears the flag.
 
 ## Obsidian's autosave and how we layer on top
 

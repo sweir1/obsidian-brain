@@ -23,6 +23,7 @@ import {
 const textArb = fc.string({ minLength: 0, maxLength: 200 }).filter(
   // Disallow control chars that markdown parsers mangle, plus literal
   // fence/math open sequences (those are generated deliberately below).
+  // oxlint-disable-next-line no-control-regex -- filtering control characters is the point
   (s) => !/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test(s) && !s.includes('```') && !s.includes('$$'),
 );
 

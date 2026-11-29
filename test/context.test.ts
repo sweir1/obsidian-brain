@@ -90,7 +90,7 @@ describe('createContext() — Node ABI mismatch guard + auto-heal', () => {
 
     // Mock spawn so we don't actually invoke `npm rebuild`. Capture the call
     // to assert we asked for the right thing.
-    const spawnMock = vi.fn(() => ({
+    const spawnMock = vi.fn((..._args: unknown[]) => ({
       pid: 99999,
       unref: () => undefined,
     }));

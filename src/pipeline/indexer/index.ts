@@ -19,6 +19,7 @@ import {
   upsertChunkVector,
   getChunk,
   getChunkIdsForNode,
+  hasChunkVector,
   deleteChunks,
 } from '../../store/chunks.js';
 import { TransformersEmbedder } from '../../embeddings/embedder.js';
@@ -39,12 +40,14 @@ import { errorMessage } from '../../util/errors.js';
 import {
   getCapacity,
   recordFailedChunk,
+  getFailedChunkReason,
+  clearFailedChunk,
   reduceDiscoveredMaxTokens,
   resetDiscoveredCapacity,
   type EmbedderCapacity,
 } from '../../embeddings/capacity.js';
 import type { IndexStats, SingleNoteResult } from './types.js';
-import { isTooLongError, isDeadEmbedderError } from './embedder-errors.js';
+import { isTooLongError, isDeadEmbedderFailure } from './embedder-errors.js';
 import { MIN_FALLBACK_CHARS, buildTitleFallbackText } from './fallback-text.js';
 import {
   resolveForwardStubs as resolveForwardStubsImpl,
@@ -52,6 +55,7 @@ import {
   migrateStubsForNote,
 } from './stubs.js';
 import { repairMissingEmbeddings } from './self-heal.js';
+import { embedTexts } from './embed-texts.js';
 import { getVaultIgnore } from '../../vault/ignore.js';
 
 debugLog('module-load: src/pipeline/indexer/index.ts');
@@ -151,15 +155,18 @@ export class IndexPipeline {
         }
       }
 
-      // Index nodes (incremental)
+      // Index nodes (incremental). Group edges by source once so each note's
+      // outgoing links are a map lookup rather than a scan of every edge.
+      const edgesBySource = groupEdgesBySource(edges);
       for (const node of nodes) {
-        const fileStat = await stat(join(vaultPath, node.id));
-        await this.applyNode(
-          node,
-          edges.filter((e) => e.sourceId === node.id),
-          fileStat.mtimeMs,
-          stats,
-        );
+        // A note moved or deleted after it was read is skipped, not fatal:
+        // the watcher or the next pass picks up where it went.
+        const fileStat = await stat(join(vaultPath, node.id)).catch((err: NodeJS.ErrnoException) => {
+          if (err.code === 'ENOENT') return null;
+          throw err;
+        });
+        if (!fileStat) continue;
+        await this.applyNode(node, edgesBySource.get(node.id) ?? [], fileStat.mtimeMs, stats);
       }
 
       stats.stubNodesCreated += this.materialiseStubs(stubIds);
@@ -183,7 +190,7 @@ export class IndexPipeline {
       // stub. Then prune any remaining stubs with zero inbound edges (covers
       // orphans from pre-v1.5.8 move/delete operations).
       this.resolveForwardStubs();
-      pruneAllOrphanStubs(this.db);
+      this.db.transaction(() => pruneAllOrphanStubs(this.db))();
 
       // Emit a summary only when chunks were skipped so the happy path stays quiet.
       if (stats.chunksSkipped > 0) {
@@ -307,6 +314,19 @@ export class IndexPipeline {
     return communities.length;
   }
 
+  /**
+   * Index one note in two phases:
+   *
+   *   1. `prepareNote` (async, read-only): chunk the note, check each chunk's
+   *      stored `content_hash`, and run every embedding call.
+   *   2. `writeNote` (sync): apply every write for the note — node row,
+   *      chunk rows + vectors, failure records, note-level vector, outgoing
+   *      edges, sync mtime — inside ONE transaction.
+   *
+   * A crash, or a dead-embedder abort, therefore never leaves a note half
+   * written: either every row for it lands, or none do and its sync mtime
+   * stays stale so the next pass retries it.
+   */
   private async applyNode(
     node: ParsedNode,
     nodeEdges: ParsedEdge[],
@@ -319,16 +339,113 @@ export class IndexPipeline {
       return;
     }
 
-    upsertNode(this.db, node);
+    const plan = await this.prepareNote(node);
+    this.db.transaction(() => this.writeNote(node, nodeEdges, mtime, plan))();
 
-    // Per-chunk embeddings. Each chunk is hashed + content-addressed so an
-    // unchanged chunk skips the (expensive) embed call across reindex runs.
-    await this.embedChunks(node, stats);
+    stats.chunksOk += plan.chunks.filter((c) => c.unchanged || c.vector !== undefined).length;
+    stats.chunksSkipped += plan.chunks.filter((c) => c.failure !== undefined).length;
+    if (plan.noEmbeddableContent) stats.notesNoEmbeddableContent++;
+    stats.edgesIndexed += nodeEdges.length;
+    stats.nodesIndexed++;
+  }
+
+  /**
+   * Produce everything `writeNote` needs for one note, without writing.
+   *
+   * Per-chunk embeddings: each chunk is hashed + content-addressed, so a
+   * chunk whose stored `content_hash` matches is reused without an embedder
+   * call. The rest are embedded (batched when the embedder supports it):
+   *
+   *   - "too long" errors (HTTP 400, ONNX shape mismatch, token-limit errors
+   *     from any provider) and unrecognised errors skip that chunk only.
+   *   - dead-embedder errors (ECONNREFUSED, network errors) re-throw so the
+   *     whole pass aborts — before any of this note's writes happen.
+   *
+   * Empty / frontmatter-only / embeds-only notes (`chunkMarkdown` returns [])
+   * get a title-based fallback chunk synthesised from title + tags +
+   * frontmatter scalars + first 5 wikilink targets, which keeps daily notes,
+   * MOC stubs and template-only files searchable. A note with nothing at
+   * all to embed is flagged `noEmbeddableContent` instead.
+   *
+   * Finally the note-level mean-pooled vector for the legacy `nodes_vec`
+   * table is embedded; its failure is recorded but never fatal.
+   */
+  private async prepareNote(node: ParsedNode): Promise<NotePlan> {
+    const nodeId = node.id;
+    const plan: NotePlan = {
+      noEmbeddableContent: false,
+      usedTitleFallback: false,
+      chunks: [],
+      noteVector: null,
+      noteFailure: null,
+    };
+
+    const chunks = chunkMarkdown(node.content, this.chunkerConfig);
+    if (chunks.length === 0) {
+      const fallbackText = buildTitleFallbackText(node);
+      if (fallbackText.trim().length < MIN_FALLBACK_CHARS) {
+        plan.noEmbeddableContent = true;
+      } else {
+        chunks.push({
+          chunkIndex: 0,
+          heading: node.title || null,
+          headingLevel: null,
+          content: fallbackText,
+          contentHash: createHash('sha256').update(fallbackText).digest('hex'),
+          startLine: 0,
+          endLine: 0,
+        });
+        plan.usedTitleFallback = true;
+      }
+    }
+
+    for (const chunk of chunks) {
+      const id = chunkId(nodeId, chunk.chunkIndex);
+      const existing = getChunk(this.db, id);
+      // Same text as last pass AND either its vector is stored or it's known
+      // to be too long for the model — nothing to do. Biggest win on a
+      // repeated index of an unchanged note. A chunk whose embed failed for
+      // any other reason (server down, rate limit) has no vector, so it's
+      // retried rather than skipped forever.
+      const unchanged =
+        existing !== undefined &&
+        existing.contentHash === chunk.contentHash &&
+        (hasChunkVector(this.db, existing.rowid) || getFailedChunkReason(this.db, id) === 'too-long');
+      plan.chunks.push({ id, chunk, unchanged });
+    }
+
+    const toEmbed = plan.chunks.filter((c) => !c.unchanged);
+    const outcomes = await embedTexts(
+      this.embedder,
+      toEmbed.map((c) => buildChunkEmbeddingText(c.chunk)),
+      'document',
+    );
+    toEmbed.forEach((c, i) => {
+      const outcome = outcomes[i]!;
+      if (outcome.ok) {
+        c.vector = outcome.vector;
+        return;
+      }
+      const msg = outcome.error;
+      const reason = isTooLongError(msg) ? 'too-long' : 'embed-error';
+      if (reason === 'too-long') {
+        logger.warn(
+          `chunk too large for embedder — skipping (node: ${nodeId}, chunk: ${c.chunk.chunkIndex}, chars: ${c.chunk.content.length})`,
+          { nodeId, chunkIndex: c.chunk.chunkIndex, chars: c.chunk.content.length, reason: 'too-long' },
+        );
+      } else {
+        // Unknown error — treat as too-long (better to skip than halt).
+        logger.warn(
+          `chunk embed failed with unrecognised error — skipping (node: ${nodeId}, chunk: ${c.chunk.chunkIndex}, chars: ${c.chunk.content.length}): ${msg}`,
+          { nodeId, chunkIndex: c.chunk.chunkIndex, chars: c.chunk.content.length, reason: 'embed-error', error: msg },
+        );
+      }
+      c.failure = { reason, message: msg.slice(0, 500) };
+    });
 
     // Note-level mean-pooled fallback — kept so the legacy nodes_vec table
     // still has a row per note, which older tools (and backward-compat
-    // callers) rely on. Deprecated in v1.4.0; remove once all callers
-    // route through chunks_vec.
+    // callers) rely on. Chunk-level vectors drive semantic search.
     const tags = Array.isArray(node.frontmatter.tags) ? node.frontmatter.tags : [];
     const noteText = TransformersEmbedder.buildEmbeddingText(node.title, tags as string[], node.content);
     try {
@@ -336,153 +453,137 @@ export class IndexPipeline {
       if (!noteEmbedding || (noteEmbedding as Float32Array).length === 0) {
         throw new Error('embedder returned empty/invalid vector for note');
       }
-      upsertEmbedding(this.db, node.id, noteEmbedding);
+      plan.noteVector = noteEmbedding;
     } catch (err) {
       const msg = errorMessage(err);
-      if (isDeadEmbedderError(msg)) throw err; // ECONNREFUSED → abort full pass
+      if (isDeadEmbedderFailure(err)) throw err; // server unreachable → abort full pass
       logger.warn(
         `note-level embedding failed — skipping (node: ${node.id}, chars: ${noteText.length}, reason: ${msg.slice(0, 200)})`,
         { nodeId: node.id, chars: noteText.length, reason: msg.slice(0, 200) },
       );
-      recordFailedChunk(this.db, `${node.id}#note`, node.id, isTooLongError(msg) ? 'note-too-long' : 'note-embed-error', msg.slice(0, 500));
-      // Note-level embedding is a fallback for the legacy `nodes_vec` table; missing
-      // it is not catastrophic — chunk-level vectors still drive semantic search.
+      plan.noteFailure = {
+        reason: isTooLongError(msg) ? 'note-too-long' : 'note-embed-error',
+        message: msg.slice(0, 500),
+      };
     }
 
-    deleteEdgesBySource(this.db, node.id);
-    for (const edge of nodeEdges) {
-      insertEdge(this.db, edge);
-      stats.edgesIndexed++;
-    }
-
-    setSyncMtime(this.db, node.id, mtime);
-    stats.nodesIndexed++;
+    return plan;
   }
 
   /**
-   * Produce per-chunk embeddings for a note. For each fresh chunk we:
-   *
-   *   - compare `content_hash` against the stored row (same → reuse the
-   *     existing vector, skipping the embedder call)
-   *   - otherwise re-embed + upsert
-   *
-   * Each embed call is guarded: if the embedder reports "too long" (HTTP 400,
-   * ONNX shape mismatch, token-limit errors from any provider) we skip the
-   * chunk and continue. If the embedder appears dead (ECONNREFUSED, network
-   * errors) we re-throw so the whole pass aborts.
-   *
-   * Empty / frontmatter-only / embeds-only notes (`chunkMarkdown` returns [])
-   * get a title-based fallback chunk synthesised from title + tags +
-   * frontmatter scalars + first 5 wikilink targets. This keeps daily notes,
-   * MOC stubs, and template-only files searchable. v1.7.3+ behaviour — the
-   * pre-v1.7.3 path silently dropped these, producing the user-reported 32%
-   * "missing embeddings" count.
-   *
-   * Finally, we drop any chunk rows that are no longer present (note got
-   * shorter, heading got renamed, etc.).
+   * Apply every write for one note. Synchronous by design: the caller runs
+   * it inside a single `db.transaction`, which better-sqlite3 requires to be
+   * synchronous. Helpers that open their own transaction nest as savepoints.
    */
-  private async embedChunks(node: ParsedNode, stats: IndexStats): Promise<void> {
+  private writeNote(node: ParsedNode, nodeEdges: ParsedEdge[], mtime: number, plan: NotePlan): void {
     const nodeId = node.id;
-    const chunks = chunkMarkdown(node.content, this.chunkerConfig);
+    upsertNode(this.db, node);
 
-    // F1 v1.7.3 — title-fallback synthesis for notes with nothing chunkable.
-    if (chunks.length === 0) {
-      const fallbackText = buildTitleFallbackText(node);
-      if (fallbackText.trim().length < MIN_FALLBACK_CHARS) {
-        // Truly empty (no title, no frontmatter, no body) — record so
-        // index_status can surface it as a distinct bucket and so we don't
-        // infinite-loop retrying it on every reindex.
-        recordFailedChunk(this.db, `${nodeId}#no-content`, nodeId, 'no-embeddable-content', null);
-        stats.notesNoEmbeddableContent++;
-        // Still drop any stale chunks (covers the "note had body, got
-        // emptied to whitespace" transition) before returning.
-        const previousIds = getChunkIdsForNode(this.db, nodeId);
-        if (previousIds.length > 0) deleteChunks(this.db, previousIds);
-        return;
-      }
-      const synth: Chunk = {
-        chunkIndex: 0,
-        heading: node.title || null,
-        headingLevel: null,
-        content: fallbackText,
-        contentHash: createHash('sha256').update(fallbackText).digest('hex'),
-        startLine: 0,
-        endLine: 0,
-      };
-      chunks.push(synth);
-      // If this note had previously been recorded as 'no-embeddable-content'
-      // but now has a usable fallback (e.g., user added a title), clear the
+    if (plan.noEmbeddableContent) {
+      // Truly empty (no title, no frontmatter, no body) — record so
+      // index_status can surface it as a distinct bucket and so we don't
+      // retry it on every reindex.
+      recordFailedChunk(this.db, `${nodeId}#no-content`, nodeId, 'no-embeddable-content', null);
+    } else if (plan.usedTitleFallback) {
+      // The note had previously been recorded as 'no-embeddable-content' but
+      // now has a usable fallback (e.g. the user added a title) — clear the
       // stale failure record so it doesn't pollute index_status counts.
       this.db.prepare('DELETE FROM failed_chunks WHERE chunk_id = ?').run(`${nodeId}#no-content`);
     }
 
-    const freshIds = new Set<string>();
-
-    for (const chunk of chunks) {
-      const id = chunkId(nodeId, chunk.chunkIndex);
-      freshIds.add(id);
-
-      const existing = getChunk(this.db, id);
-      if (existing && existing.contentHash === chunk.contentHash) {
-        // Row is still accurate + the vector was written on the previous
-        // pass. Nothing to do — biggest win on a repeated index of an
-        // unchanged note.
-        stats.chunksOk++;
-        continue;
+    for (const c of plan.chunks) {
+      if (c.unchanged) continue;
+      const rowid = upsertChunkRow(this.db, nodeId, c.chunk);
+      if (c.vector) {
+        try {
+          upsertChunkVector(this.db, rowid, c.vector);
+          clearFailedChunk(this.db, c.id);
+        } catch (err) {
+          // A vector the store rejects (e.g. a dimension that doesn't match
+          // the index) skips this chunk, as an embed failure would — it
+          // mustn't abort the whole pass. A failed statement is undone on its
+          // own, so the rest of the note's transaction is unaffected.
+          const msg = errorMessage(err);
+          logger.warn(`chunk vector rejected by the index — skipping (node: ${nodeId}, chunk: ${c.chunk.chunkIndex}): ${msg}`, {
+            nodeId,
+            chunkIndex: c.chunk.chunkIndex,
+            reason: 'embed-error',
+            error: msg,
+          });
+          c.vector = undefined;
+          c.failure = { reason: 'embed-error', message: msg.slice(0, 500) };
+        }
       }
-
-      const rowid = upsertChunkRow(this.db, nodeId, chunk);
-      try {
-        const vec = await this.embedder.embed(buildChunkEmbeddingText(chunk), 'document');
-        upsertChunkVector(this.db, rowid, vec);
-        stats.chunksOk++;
-      } catch (err) {
-        const msg = errorMessage(err);
-
-        if (isDeadEmbedderError(msg)) {
-          // Embedder is unreachable — abort the whole pass.
-          throw err;
-        }
-
-        const reason = isTooLongError(msg) ? 'too-long' : 'embed-error';
-
-        if (reason === 'too-long') {
-          // Chunk is too large for this embedder model — skip it.
-          logger.warn(
-            `chunk too large for embedder — skipping (node: ${nodeId}, chunk: ${chunk.chunkIndex}, chars: ${chunk.content.length})`,
-            { nodeId, chunkIndex: chunk.chunkIndex, chars: chunk.content.length, reason: 'too-long' },
-          );
-        } else {
-          // Unknown error — treat as too-long (better to skip than halt).
-          logger.warn(
-            `chunk embed failed with unrecognised error — skipping (node: ${nodeId}, chunk: ${chunk.chunkIndex}, chars: ${chunk.content.length}): ${msg}`,
-            { nodeId, chunkIndex: chunk.chunkIndex, chars: chunk.content.length, reason: 'embed-error', error: msg },
-          );
-        }
-
-        // Persist the failure to the failed_chunks table so subsequent index
-        // passes can skip known-bad chunks without re-attempting them, and so
-        // the adaptive capacity system can see the failure distribution.
-        const truncatedMsg = msg.slice(0, 500);
-        recordFailedChunk(this.db, id, nodeId, reason, truncatedMsg);
-
+      if (!c.vector && c.failure) {
+        // Persist the failure so subsequent passes can skip known-bad chunks
+        // and the adaptive capacity system can see the failure distribution.
+        recordFailedChunk(this.db, c.id, nodeId, c.failure.reason, c.failure.message);
         // Shrink the cached discovered token ceiling so the next reindex
         // uses a smaller chunkSize. Token count is approximated from char
         // length using the same CHARS_PER_TOKEN factor as capacity.ts.
-        const approxTokens = Math.ceil(chunk.content.length / 2.5);
-        reduceDiscoveredMaxTokens(this.db, this.embedder, approxTokens);
-
-        stats.chunksSkipped++;
+        reduceDiscoveredMaxTokens(this.db, this.embedder, Math.ceil(c.chunk.content.length / 2.5));
       }
     }
 
-    // Drop stale chunks (the note got shorter or a heading changed).
-    const previousIds = getChunkIdsForNode(this.db, nodeId);
-    const stale = previousIds.filter((id) => !freshIds.has(id));
+    // Drop stale chunks (the note got shorter, a heading changed, or the
+    // body was emptied to whitespace).
+    const freshIds = new Set(plan.chunks.map((c) => c.id));
+    const stale = getChunkIdsForNode(this.db, nodeId).filter((id) => !freshIds.has(id));
     if (stale.length > 0) deleteChunks(this.db, stale);
+
+    if (plan.noteVector) {
+      try {
+        upsertEmbedding(this.db, nodeId, plan.noteVector);
+        clearFailedChunk(this.db, `${nodeId}#note`);
+      } catch (err) {
+        const msg = errorMessage(err);
+        plan.noteVector = null;
+        plan.noteFailure = { reason: 'note-embed-error', message: msg.slice(0, 500) };
+      }
+    }
+    if (!plan.noteVector && plan.noteFailure) {
+      // Missing the legacy note-level vector is not catastrophic — chunk
+      // vectors still drive semantic search.
+      recordFailedChunk(this.db, `${nodeId}#note`, nodeId, plan.noteFailure.reason, plan.noteFailure.message);
+    }
+
+    deleteEdgesBySource(this.db, nodeId);
+    for (const edge of nodeEdges) insertEdge(this.db, edge);
+
+    setSyncMtime(this.db, nodeId, mtime);
   }
 
   private resolveForwardStubs(): void { resolveForwardStubsImpl(this.db); }
 
   private materialiseStubs(stubIds: Set<string>): number { return materialiseStubsImpl(this.db, stubIds); }
+}
+
+/** Per-chunk entry in a {@link NotePlan}. */
+interface PlannedChunk {
+  id: string;
+  chunk: Chunk;
+  /** Stored row already has this content hash — no write, no embed. */
+  unchanged: boolean;
+  vector?: Float32Array;
+  failure?: { reason: 'too-long' | 'embed-error'; message: string };
+}
+
+/** Everything computed for one note before its write transaction. */
+interface NotePlan {
+  noEmbeddableContent: boolean;
+  usedTitleFallback: boolean;
+  chunks: PlannedChunk[];
+  noteVector: Float32Array | null;
+  noteFailure: { reason: 'note-too-long' | 'note-embed-error'; message: string } | null;
+}
+
+/** Index edges by `sourceId`, preserving their relative order. */
+export function groupEdgesBySource(edges: readonly ParsedEdge[]): Map<string, ParsedEdge[]> {
+  const bySource = new Map<string, ParsedEdge[]>();
+  for (const edge of edges) {
+    const list = bySource.get(edge.sourceId);
+    if (list) list.push(edge);
+    else bySource.set(edge.sourceId, [edge]);
+  }
+  return bySource;
 }

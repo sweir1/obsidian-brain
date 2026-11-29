@@ -2,61 +2,22 @@
 /**
  * preflight.mjs — single-command readiness check before `npm run promote`.
  *
- * Runs, in order (mirrors `.github/workflows/ci.yml`):
- *   1. gen-docs --check         (docs/configuration.md in sync with server.json)
- *   2. gen-tools-docs --check   (docs/tools.md in sync with Zod schemas)
- *   3. gen-readme-recent --check (README.md "Recent releases" in sync with CHANGELOG.md)
- *   4. check-plugin             (plugin manifest major.minor matches)
- *   5. check-env-vars           (process.env.X reads in src/ all declared in server.json)
- *   6. build                    (tsc — type-check + emit dist/)
- *   7. tests + coverage         (vitest run with V8 coverage gate)
- *   8. smoke                    (scripts/mcp-smoke.ts — end-to-end MCP client)
- *   9. docs:build               (MkDocs strict build — broken links / anchors)
- *  10. codespell                (spell check on docs + README + RELEASING)
+ * Runs every step in scripts/preflight-steps.mjs, in order (mirrors
+ * `.github/workflows/ci.yml`). The same list is rendered into RELEASING.md
+ * and docs/development.md by `npm run gen-facts`.
  *
  * Each step streams its output live. At the end, prints a pass/fail summary
  * with timings + a git-state footer. Exits 1 if any REQUIRED step failed.
  *
- * `codespell` is a best-effort step: if the `codespell` binary isn't on PATH,
- * we warn and skip rather than fail (pip install codespell to enable it).
- * Everything else is required.
+ * Steps marked `optional` (codespell) are best-effort: if the binary isn't
+ * on PATH, we warn and skip rather than fail. Everything else is required.
  *
  * `npm run promote` invokes this script as its first step automatically.
  * You can still run it standalone if you want to check readiness without
  * kicking off a release.
  */
 import { spawnSync, execSync } from 'node:child_process';
-
-// NOTE: if you change a `cmd`/`args` invocation below (flags, env, script name),
-// also update the matching step in `.github/workflows/ci.yml` — the two places
-// must stay in sync or CI and local will drift.
-const STEPS = [
-  { name: 'gen-docs (check)',       cmd: 'npm',       args: ['run', 'gen-docs', '--', '--check'] },
-  { name: 'gen-tools-docs (check)', cmd: 'npm',       args: ['run', 'gen-tools-docs', '--', '--check'] },
-  { name: 'gen-readme-recent (check)', cmd: 'npm',    args: ['run', 'gen-readme-recent', '--', '--check'] },
-  { name: 'check-plugin',           cmd: 'npm',       args: ['run', 'check-plugin'] },
-  { name: 'check-env-vars',         cmd: 'npm',       args: ['run', 'check-env-vars'] },
-  { name: 'build (tsc)',            cmd: 'npm',       args: ['run', 'build'] },
-  { name: 'tests + coverage',       cmd: 'npm',       args: ['run', 'test:coverage'] },
-  // v1.7.23: native-loader-path dry-run. The `node scripts/prefetch-test-models.mjs`
-  // step in CI runs prefetch.ts via Node's native TS strip-only loader (not
-  // tsx) — which refuses to rewrite `.js` → `.ts` in import specifiers. If
-  // anyone adds a `.js`-extensioned internal import to src/embeddings/prefetch.ts
-  // (e.g. `from '../util/logger.js'`), CI fails with `ERR_MODULE_NOT_FOUND`
-  // at the prefetch warm-up step. Running with `--dry-run` exercises the
-  // SAME loader path locally in ~1s (no model download) so the regression
-  // is caught BEFORE the CI round-trip. v1.7.23-B5 added this after a
-  // logger-migration regression on dev/5e2215e.
-  { name: 'prefetch native-loader (dry-run)', cmd: 'node', args: ['scripts/prefetch-test-models.mjs', '--dry-run'] },
-  // Python unit tests for scripts/build-seed.py — pure-logic tests with
-  // stdlib unittest, no `mteb` dependency. Catches filter / extract /
-  // alias-table regressions that ship wrong prefixes or max_tokens to
-  // every install via the bundled seed JSON.
-  { name: 'test:python (build-seed)', cmd: 'npm',     args: ['run', 'test:python'] },
-  { name: 'smoke (MCP client)',     cmd: 'npm',       args: ['run', 'smoke'] },
-  { name: 'docs:build (strict)',    cmd: 'npm',       args: ['run', 'docs:build'] },
-  { name: 'codespell',              cmd: 'codespell', args: ['docs/', 'README.md', 'RELEASING.md', '--skip=*.json,*.lock'], optional: true },
-];
+import { STEPS } from './preflight-steps.mjs';
 
 const BAR = '━'.repeat(60);
 const fmt = (ms) => `${(ms / 1000).toFixed(1)}s`;

@@ -1,5 +1,5 @@
 import {
-  type GraphInstance,
+  type ReadonlyGraph,
   louvain,
   louvainModularity,
 } from './graphology-compat.js';
@@ -93,7 +93,7 @@ export function buildSummary(
  * projection (Louvain requires undirected / can mutate weights otherwise).
  */
 export function detectCommunities(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   resolution = 1.0,
 ): Community[] {
   const assignments = louvain(graph, {
@@ -152,7 +152,7 @@ export function detectCommunities(
  * don't import louvain directly just for scoring.
  */
 export function computeModularity(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   assignments: Record<string, number>,
 ): number {
   return louvainModularity(graph, {

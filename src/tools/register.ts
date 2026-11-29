@@ -13,44 +13,45 @@ const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
  * 30s ships a tool that always times out on real-world vaults. Other
  * tools (`search`, `read_note`) are sub-second.
  *
- * Built-in baseline; per-call env overrides via
- * `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` still win.
+ * Built-in baseline. Only the tool-specific
+ * `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` env var overrides it — the general
+ * `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` does not, so lowering the general timeout
+ * for snappier tools never cuts a reindex short.
  */
 const PER_TOOL_DEFAULT_TIMEOUT_MS: Record<string, number> = {
   reindex: 600_000, // 10 min — covers 10k-note vaults under transformers.js + Louvain
 };
 
+/** Parse a positive integer millisecond value from env; undefined when unset or invalid. */
+function parseTimeoutEnv(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = parseInt(raw, 10);
+  return !Number.isNaN(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 /**
  * Per-tool-call timeout in milliseconds. Resolution precedence:
- *   1. `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` (uppercase, hyphens → `_`).
- *      Per-tool env override — wins over everything else.
- *   2. `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` — global env override.
- *   3. `PER_TOOL_DEFAULT_TIMEOUT_MS[toolName]` — built-in per-tool baseline
- *      (`reindex` → 10 min). Lets long-running tools ship with a sensible
- *      default without forcing every user to set an env var.
+ *   1. `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` (uppercase, hyphens → `_`) —
+ *      the tool-specific env override wins over everything else.
+ *   2. `PER_TOOL_DEFAULT_TIMEOUT_MS[toolName]` — built-in per-tool baseline
+ *      (`reindex` → 10 min). Beats the general env var so a long-running
+ *      tool keeps its budget when the user shortens the general timeout.
+ *   3. `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` — general env override for every
+ *      other tool.
  *   4. `DEFAULT_TOOL_TIMEOUT_MS` (30s).
  *
  * Tool name normalisation: uppercase + dashes-to-underscores so
  * `find_path_between` looks up `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_FIND_PATH_BETWEEN`.
  */
-function resolveToolTimeoutMs(toolName?: string): number {
+export function resolveToolTimeoutMs(toolName?: string): number {
   if (toolName) {
-    const key = `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_${toolName.toUpperCase().replace(/-/g, '_')}`;
-    const perTool = process.env[key];
-    if (perTool !== undefined) {
-      const parsed = parseInt(perTool, 10);
-      if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-    }
+    const perTool = parseTimeoutEnv(
+      process.env[`OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_${toolName.toUpperCase().replace(/-/g, '_')}`],
+    );
+    if (perTool !== undefined) return perTool;
+    if (Object.hasOwn(PER_TOOL_DEFAULT_TIMEOUT_MS, toolName)) return PER_TOOL_DEFAULT_TIMEOUT_MS[toolName]!;
   }
-  const raw = process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS;
-  if (raw !== undefined) {
-    const parsed = parseInt(raw, 10);
-    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
-  }
-  if (toolName && toolName in PER_TOOL_DEFAULT_TIMEOUT_MS) {
-    return PER_TOOL_DEFAULT_TIMEOUT_MS[toolName]!;
-  }
-  return DEFAULT_TOOL_TIMEOUT_MS;
+  return parseTimeoutEnv(process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS) ?? DEFAULT_TOOL_TIMEOUT_MS;
 }
 
 /**

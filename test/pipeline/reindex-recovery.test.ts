@@ -13,7 +13,6 @@ import { openDb, type DatabaseHandle } from '../../src/store/db.js';
 import { bootstrap } from '../../src/pipeline/bootstrap.js';
 import { IndexPipeline } from '../../src/pipeline/indexer.js';
 import { getSyncMtime } from '../../src/store/sync.js';
-import type { Embedder } from '../../src/embeddings/types.js';
 import { InstantMockEmbedder } from '../helpers/mock-embedders.js';
 
 // ---------------------------------------------------------------------------
@@ -223,7 +222,7 @@ describe('IndexPipeline — v1.7.2 reindex recovery (F1 / F4 / F6)', () => {
       const stmt = origPrepare(sql);
       if (sql.includes('INSERT INTO sync')) {
         // Replace run() on this statement to throw the SQLite bind error.
-        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (...args: unknown[]) => {
+        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (..._args: unknown[]) => {
           throw new RangeError('Too few parameter values were provided');
         };
       }
@@ -247,7 +246,7 @@ describe('IndexPipeline — v1.7.2 reindex recovery (F1 / F4 / F6)', () => {
     vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
       const stmt = origPrepare(sql);
       if (sql.includes('INSERT INTO sync')) {
-        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (...args: unknown[]) => {
+        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (..._args: unknown[]) => {
           throw new Error('some completely unrelated runtime error');
         };
       }
@@ -272,7 +271,7 @@ describe('IndexPipeline — v1.7.2 reindex recovery (F1 / F4 / F6)', () => {
     vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
       const stmt = origPrepare(sql);
       if (sql.includes('INSERT INTO sync')) {
-        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (...args: unknown[]) => {
+        (stmt as typeof stmt & { run: (...args: unknown[]) => unknown }).run = (..._args: unknown[]) => {
           throw new RangeError('Too few parameter values were provided');
         };
       }

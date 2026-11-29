@@ -45,6 +45,10 @@ For architecture context (how the indexer, SQLite cache, and MCP server fit toge
 - [dataview_query timed out but the query still runs in Obsidian](#dataview_query-timed-out-but-the-query-still-runs-in-obsidian)
 - [`apply_edit_preview` fails with "file has changed since preview"](#apply_edit_preview-fails-with-file-has-changed-since-preview)
 - [`edit_note({ mode: "replace_window" })` returns `NoMatch`](#edit_note-mode-replace_window-returns-nomatch)
+- [A write tool refuses a path ("uses ..", "outside the vault", "hidden folder")](#a-write-tool-refuses-a-path-uses-outside-the-vault-hidden-folder)
+- [`move_note` says the destination "already exists"](#move_note-says-the-destination-already-exists)
+- [`edit_note` says the frontmatter "isn't valid YAML"](#edit_note-says-the-frontmatter-isnt-valid-yaml)
+- [`index_status` shows a `language_mismatch` warning](#index_status-shows-a-language_mismatch-warning)
 - [Still stuck?](#still-stuck)
 
 ---
@@ -337,6 +341,8 @@ On the next startup the server logs a single reason line ("Embedding model chang
 **Cause.** In older releases, notes whose body produced zero chunks (empty files, frontmatter-only metadata notes, embeds-only collector notes, daily notes with just `# 2026-04-25` and no body, anything shorter than `minChunkChars` after frontmatter strip) were silently dropped by the chunker. The end-of-reindex self-heal would wipe their `sync.mtime` and try again on the next pass — same empty-body, same zero chunks, infinite no-op loop. The missing count stayed pinned regardless of what embedder you used because the cause was structural, not model-specific.
 
 **Fix.** Upgrade to a current release. The indexer now synthesises a fallback chunk from `title + tags + scalar frontmatter values + first 5 wikilink/embed targets` so daily notes etc. stay searchable by name. Notes with literally nothing to embed (no title, no frontmatter, no body) are recorded once in `failed_chunks` with reason `no-embeddable-content` and surfaced as a distinct bucket in `index_status`. After the next reindex, `notesNoEmbeddableContent` will show the count of structurally-unembeddable notes and `notesMissingEmbeddings` will reflect only genuine failures (typically <5% of any normal vault).
+
+**Another cause: the embedding server was down during a reindex.** In older releases, an Ollama or OpenAI-compatible server that refused connections wasn't recognised as down, so every chunk was recorded as failed — and then never retried once the server was back. Current releases stop indexing when the server can't be reached and re-embed any chunk without a vector on the next pass, so this clears by itself after one reindex with the server running.
 
 ---
 
@@ -673,6 +679,50 @@ You called `edit_note({ dryRun: true })`, got a `previewId`, but between then an
 **Fix:** regenerate the preview. Re-call `edit_note({ dryRun: true, ...same args... })` — you'll get a fresh `previewId` computed against the current file content. Then `apply_edit_preview(newPreviewId)`.
 
 Preview TTL is 5 minutes. If you wait longer than that between dry-run and apply, you'll see `"Preview <previewId> not found or expired"` instead — same fix.
+
+---
+
+## A write tool refuses a path ("uses ..", "outside the vault", "hidden folder")
+
+**Summary.** `create_note`, `move_note`, `edit_note`, `delete_note`, `link_notes` or `apply_edit_preview` fails with an error such as `destination "../x.md" uses ".."`, `… is outside the vault`, `… contains a drive letter` or `… is inside a hidden folder`.
+
+**Cause.** Every tool that writes a file only writes inside the vault. A path is refused if it contains `..`, a drive letter or network path, a control character, or a hidden (dot-prefixed) folder or file such as `.obsidian` or `.git` — those hold Obsidian's settings and plugins, never notes. This stops an AI client from being steered (by text in a note or a web page) into writing anywhere else on your disk.
+
+**Fix.** Use a path inside the vault, relative to its root: `Projects/Plan.md`, or `/Projects/Plan.md` (a leading `/` means the vault root). Folders you've symlinked into the vault work normally.
+
+On Windows, a new note or folder also can't use a name Windows reserves — `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension — or end in a dot or space, or contain `< > : " | ? *`. Pick another name; existing notes with such names can still be read and edited.
+
+**About symlinks.** A symlink you create inside the vault can point anywhere, including outside the vault, and obsidian-brain follows it just as Obsidian does: notes there are indexed and searchable, and tools can edit them. No tool can create a symlink, so only you can add one. A symlink loop or two links to the same folder are handled — each note is indexed once.
+
+---
+
+## `move_note` says the destination "already exists"
+
+**Summary.** `move_note` fails with `<path> already exists; choose another destination or move that file first`.
+
+**Cause.** A move never replaces an existing file — doing so would silently delete it. (Renaming only the letter case, `Note.md` → `note.md`, is fine; that's the same file.)
+
+**Fix.** Pick a different destination, or move or rename the existing file first. `dryRun: true` shows where a note would go and which links would change, without touching anything.
+
+---
+
+## `edit_note` says the frontmatter "isn't valid YAML"
+
+**Summary.** `edit_note` in `patch_frontmatter` mode (or `move_note` updating a `title:`) fails with `the note's frontmatter isn't valid YAML (…)`.
+
+**Cause.** Property edits change only the one property, leaving the rest of the block exactly as written. That needs the block to be valid YAML; rather than guess and rewrite a broken block, the edit is refused. Obsidian shows the same note's properties as invalid too.
+
+**Fix.** Open the note and fix the frontmatter — usually an unclosed `[` or quote, or a tab used for indentation. The error message names the problem.
+
+---
+
+## `index_status` shows a `language_mismatch` warning
+
+**Summary.** `index_status` returns `warnings: [{ code: "language_mismatch", … }]`.
+
+**Cause.** A sample of your notes doesn't look English (any non-Latin script, or Latin-script text whose common words aren't English, such as Croatian or French), but the index uses an English-only model. Search works much better with a model trained on your notes' language.
+
+**Fix.** Set `EMBEDDING_PRESET=multilingual` (or `multilingual-ollama` / `multilingual-openai`) in your MCP client config and restart. The vault re-indexes automatically. `obsidian-brain models recommend` gives the same advice from the command line.
 
 ---
 

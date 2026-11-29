@@ -7,13 +7,14 @@
  *   - No Obsidian metadata-cache; heading lookup is a regex over lines.
  *   - No block-id (^blockId) targeting.
  *   - No content-buffer recovery UX; caller handles errors.
- *   - Frontmatter round-trips through gray-matter so YAML structure
- *     (arrays, nested objects) is preserved.
+ *   - Frontmatter edits go through `./frontmatter.ts`, which changes only
+ *     the named property and leaves the rest of the block as written.
  */
 
 import { promises as fs } from 'fs';
-import { join } from 'path';
-import matter from 'gray-matter';
+import { resolveVaultPath } from './paths.js';
+import { writeFileAtomic } from './fs-atomic.js';
+import { setFrontmatterField } from './frontmatter.js';
 import { fuzzyFind } from './fuzzy.js';
 import { errorMessage } from '../util/errors.js';
 
@@ -101,13 +102,11 @@ export async function editNote(
   fileRelPath: string,
   mode: EditMode,
 ): Promise<EditResult> {
-  const abs = join(vaultPath, fileRelPath);
+  const { abs } = resolveVaultPath(vaultPath, fileRelPath, 'note');
   const original = await fs.readFile(abs, 'utf-8');
   const res = applyEdit(original, mode);
 
-  const tmp = `${abs}.tmp`;
-  await fs.writeFile(tmp, res.next, 'utf-8');
-  await fs.rename(tmp, abs);
+  await writeFileAtomic(abs, res.next);
 
   return {
     path: abs,
@@ -130,7 +129,7 @@ export async function bulkEditNote(
   fileRelPath: string,
   modes: EditMode[],
 ): Promise<BulkEditResult> {
-  const abs = join(vaultPath, fileRelPath);
+  const { abs } = resolveVaultPath(vaultPath, fileRelPath, 'note');
   const original = await fs.readFile(abs, 'utf-8');
 
   let current = original;
@@ -155,9 +154,7 @@ export async function bulkEditNote(
     };
   }
 
-  const tmp = `${abs}.tmp`;
-  await fs.writeFile(tmp, current, 'utf-8');
-  await fs.rename(tmp, abs);
+  await writeFileAtomic(abs, current);
 
   return {
     path: abs,
@@ -376,15 +373,12 @@ function patchHeading(
 }
 
 function patchFrontmatter(s: string, key: string, value: unknown): Apply {
-  const parsed = matter(s);
-  const data = { ...(parsed.data as Record<string, unknown>) };
-  if (value === null || value === undefined) delete data[key];
-  else data[key] = value;
-  const next = matter.stringify(parsed.content, data);
+  // Edits just this property; dates, comments, quotes and the order of the
+  // other properties stay exactly as written.
+  const next = setFrontmatterField(s, key, value);
   const at = Math.max(0, next.indexOf(`${key}:`));
-  // Frontmatter rewrites round-trip through gray-matter so `removedLen` isn't
-  // meaningfully defined (the YAML block may be completely re-serialised).
-  // Reporting 0 keeps the shape valid without lying about byte counts.
+  // `removedLen` counts body text a mode removed; a property edit removes
+  // none, so 0 keeps the shape valid without inventing a byte count.
   return { next, at, len: String(value ?? '').length, removedLen: 0 };
 }
 

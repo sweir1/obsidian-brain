@@ -153,7 +153,7 @@ export function startWatcher(
     communityTimer = null;
     await watcher.close();
     // Drain in-flight work so the DB isn't closed mid-operation by the caller.
-    await Promise.allSettled([...inFlight]);
+    await Promise.allSettled(inFlight);
   };
 
   return { close, watcher };

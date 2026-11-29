@@ -1,4 +1,4 @@
-import type { GraphInstance } from './graphology-compat.js';
+import type { ReadonlyGraph } from './graphology-compat.js';
 import type { PathResult, SubgraphResult } from '../types.js';
 import { toUndirected } from './builder.js';
 import type { DatabaseHandle } from '../store/db.js';
@@ -18,7 +18,7 @@ export interface NeighborInfo {
  * the seed is not present.
  */
 export function findNeighbors(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   nodeId: string,
   depth: number,
 ): NeighborInfo[] {
@@ -51,15 +51,19 @@ export function findNeighbors(
 /**
  * Find every simple path from `from` to `to` with at most `maxDepth` edges.
  * Treats the graph as undirected (paths may traverse edges either way).
+ *
+ * `undirected` is the undirected projection of `graph`; pass a cached one
+ * (`KnowledgeGraph#toUndirected()`) to skip rebuilding it.
  */
 export function findPaths(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   from: string,
   to: string,
   maxDepth: number,
+  undirected?: ReadonlyGraph,
 ): PathResult[] {
   if (!graph.hasNode(from) || !graph.hasNode(to)) return [];
-  const undirected = toUndirected(graph);
+  undirected ??= toUndirected(graph);
   const rawPaths = findAllSimplePaths(undirected, from, to, maxDepth);
 
   return rawPaths.map((nodePath) => {
@@ -77,7 +81,7 @@ export function findPaths(
  * Intersection of the (undirected) neighborhoods of two nodes.
  */
 export function commonNeighbors(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   a: string,
   b: string,
 ): Array<{ id: string; title: string }> {
@@ -98,7 +102,7 @@ export function commonNeighbors(
  * (nodes + every edge between visited nodes, directed as in the source).
  */
 export function extractSubgraph(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   seed: string,
   depth: number,
   db?: DatabaseHandle,
@@ -151,7 +155,7 @@ export function extractSubgraph(
  * direction). Safe for multigraphs — uses edge keys instead of source/target
  * lookups, which fail on multigraphs. Returns '' when no edge exists.
  */
-function firstEdgeContext(graph: GraphInstance, src: string, tgt: string): string {
+function firstEdgeContext(graph: ReadonlyGraph, src: string, tgt: string): string {
   const forward = graph.hasEdge(src, tgt) ? graph.edges(src, tgt) : [];
   if (forward.length > 0) {
     return (graph.getEdgeAttribute(forward[0]!, 'context') as string) ?? '';
@@ -168,7 +172,7 @@ function firstEdgeContext(graph: GraphInstance, src: string, tgt: string): strin
  * Ported 1:1 from the reference — kept private to this module.
  */
 function findAllSimplePaths(
-  graph: GraphInstance,
+  graph: ReadonlyGraph,
   from: string,
   to: string,
   maxDepth: number,

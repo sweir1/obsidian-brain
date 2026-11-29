@@ -3,89 +3,25 @@
  *
  * When neither EMBEDDING_MODEL nor EMBEDDING_PRESET is set AND the DB has no
  * stored `embedding_model` metadata, this module:
- *   1. Walks the vault via collectMarkdownFiles (the indexer's walk, so
- *      exclusions apply).
- *   2. Samples the first ~2 KB of each note.
- *   3. Unicode-block classifies: if >5% of sampled chars fall in any non-Latin
- *      block (CJK, Cyrillic, Arabic, Devanagari, Hebrew, Thai) → multilingual.
- *   4. Picks 'english' (Latin-only) or 'multilingual' (non-Latin/mixed).
- *   5. Logs the rationale to stderr and returns the chosen preset name.
+ *   1. Samples the vault from disk (`detectVaultLanguage` in
+ *      vault-language.ts — the indexer's own walk, so exclusions apply).
+ *   2. Classifies it with `classifyVaultLanguage` (language.ts), which asks
+ *      "is this English?" rather than "is this Latin script?" — so Croatian,
+ *      French, German, … vaults count as non-English, as do Korean, Greek,
+ *      CJK, Cyrillic and every other non-Latin script.
+ *   3. Picks 'english' or a multilingual preset.
+ *   4. Logs the rationale to stderr and returns the chosen preset name.
  *
  * The caller (bootstrap or server init) persists the result so subsequent
  * boots see a stored embedding_model and skip the auto-recommend path.
  */
 
-import { readFile } from 'fs/promises';
-import { join } from 'path';
 import { DEFAULT_PRESET, type EmbeddingPresetName } from './presets.js';
 import { debugLog } from '../util/debug-log.js';
 import { logger } from '../util/logger.js';
-import { collectMarkdownFiles as collectIndexableMarkdownFiles } from '../vault/parser.js';
+import { detectVaultLanguage } from './vault-language.js';
 
 debugLog('module-load: src/embeddings/auto-recommend.ts');
-
-const SAMPLE_BYTES = 2048;
-
-/** Unicode block ranges considered non-Latin for the multilingual heuristic. */
-const NON_LATIN_RANGES: [number, number][] = [
-  [0x3000, 0x9fff],   // CJK Symbols + CJK Unified Ideographs (inc. extensions)
-  [0x0400, 0x04ff],   // Cyrillic
-  [0x0600, 0x06ff],   // Arabic
-  [0x0900, 0x097f],   // Devanagari
-  [0x0590, 0x05ff],   // Hebrew
-  [0x0e00, 0x0e7f],   // Thai
-];
-
-/** Returns true if the code point falls in any non-Latin block. */
-function isNonLatin(cp: number): boolean {
-  for (const [lo, hi] of NON_LATIN_RANGES) {
-    if (cp >= lo && cp <= hi) return true;
-  }
-  return false;
-}
-
-/** The indexer's own walk, so the sample matches what would be indexed. */
-async function collectMarkdownFiles(vaultPath: string): Promise<string[]> {
-  try {
-    return await collectIndexableMarkdownFiles(vaultPath);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Classify vault language by sampling markdown files.
- * Returns fraction of sampled characters that are non-Latin.
- */
-async function sampleVaultNonLatinFraction(vaultPath: string): Promise<number> {
-  const mdPaths = await collectMarkdownFiles(vaultPath);
-  if (mdPaths.length === 0) return 0;
-
-  let totalChars = 0;
-  let nonLatinChars = 0;
-
-  for (const relPath of mdPaths) {
-    const absPath = join(vaultPath, relPath);
-    let raw: string;
-    try {
-      // Read only first SAMPLE_BYTES worth (we slice after decode)
-      const buf = await readFile(absPath);
-      raw = buf.slice(0, SAMPLE_BYTES).toString('utf-8');
-    } catch {
-      continue;
-    }
-    for (const char of raw) {
-      const cp = char.codePointAt(0) ?? 0;
-      // Skip control/whitespace — they're not informative for language detection
-      if (cp < 0x0020) continue;
-      totalChars++;
-      if (isNonLatin(cp)) nonLatinChars++;
-    }
-  }
-
-  if (totalChars === 0) return 0;
-  return nonLatinChars / totalChars;
-}
 
 export interface AutoRecommendResult {
   preset: EmbeddingPresetName;
@@ -100,8 +36,8 @@ export interface AutoRecommendResult {
  *   - EMBEDDING_MODEL or EMBEDDING_PRESET is set in env, OR
  *   - storedEmbeddingModel is truthy (DB already has a model recorded).
  *
- * Otherwise walks the vault, classifies, picks a preset, logs to stderr,
- * and returns the recommendation.
+ * Otherwise samples the vault, classifies its language, picks a preset,
+ * logs to stderr, and returns the recommendation.
  */
 export async function autoRecommendPreset(
   env: NodeJS.ProcessEnv,
@@ -119,14 +55,13 @@ export async function autoRecommendPreset(
     return { preset: DEFAULT_PRESET, reason: 'stored embedding_model present', skipped: true };
   }
 
-  // Walk vault and classify.
-  const fraction = await sampleVaultNonLatinFraction(vaultPath);
-  const THRESHOLD = 0.05; // 5% non-Latin chars triggers multilingual
+  // Sample the vault and classify.
+  const language = await detectVaultLanguage(vaultPath);
 
   let preset: EmbeddingPresetName;
   let rationale: string;
 
-  if (fraction > THRESHOLD) {
+  if (language.language === 'non-english') {
     // v1.7.20 O8: prefer `multilingual-ollama` over `multilingual` when
     // Ollama is reachable AND a known multilingual embedding model is
     // already pulled. qwen3-embedding:0.6b ranks higher on MTEB multi
@@ -135,16 +70,14 @@ export async function autoRecommendPreset(
     const ollamaMultilingualReady = await probeOllamaMultilingual(env);
     if (ollamaMultilingualReady) {
       preset = 'multilingual-ollama';
-      rationale = `${(fraction * 100).toFixed(1)}% non-Latin characters detected; Ollama reachable with a multilingual embedding model already pulled`;
+      rationale = `${language.reason}; Ollama reachable with a multilingual embedding model already pulled`;
     } else {
       preset = 'multilingual';
-      rationale = `${(fraction * 100).toFixed(1)}% non-Latin characters detected`;
+      rationale = language.reason;
     }
   } else {
     preset = DEFAULT_PRESET;
-    rationale = fraction === 0
-      ? 'no non-Latin characters detected'
-      : `${(fraction * 100).toFixed(1)}% non-Latin characters (below 5% threshold)`;
+    rationale = language.reason;
   }
 
   const reason = `vault scan (${rationale})`;

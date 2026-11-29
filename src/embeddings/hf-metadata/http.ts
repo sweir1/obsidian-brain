@@ -36,7 +36,7 @@ export async function fetchWithRetry(
       }
       if (!res.ok) return null;
       return res;
-    } catch (err) {
+    } catch {
       clearTimeout(timer);
       // AbortError or network error: retry if budget remains.
       if (attempt < opts.retries) {

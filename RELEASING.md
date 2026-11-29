@@ -15,21 +15,29 @@ npm run preflight       # read-only, mirrors CI
 npm run preflight:fix   # writes gen-docs / gen-tools-docs / gen-readme-recent first, then preflight
 ```
 
-Use `preflight:fix` after editing `docs/CHANGELOG.md` (or any source the generators read). It's dev-convenience only — CI and `promote.mjs` both still call read-only `preflight`. If `preflight:fix` mutates files, commit them before `npm run promote` (its clean-tree assertion catches it on purpose).
+Use `preflight:fix` after editing `docs/CHANGELOG.md` (or any source the generators read — tool schemas, presets, preflight steps, the SQLite schema). It's dev-convenience only — CI and `promote.mjs` both still call read-only `preflight`. If `preflight:fix` mutates files, commit them before `npm run promote` (its clean-tree assertion catches it on purpose).
 
 Preflight steps (in order):
 
-1. `gen-docs --check`
-2. `gen-tools-docs --check`
-3. `gen-readme-recent --check`
-4. `check-plugin`
-5. `check-env-vars`
-6. `build` (tsc)
-7. `test:coverage`
-8. `test:python` (stdlib unittest for `scripts/build-seed.py`; needs `python3` on PATH)
-9. `smoke`
-10. `docs:build --strict`
-11. `codespell` — best-effort; warns + skips if binary missing (`pip install codespell`)
+<!-- GENERATED:preflight-steps -->
+1. `gen-docs (check)`
+2. `gen-tools-docs (check)`
+3. `gen-readme-recent (check)`
+4. `gen-facts (check)`
+5. `check-plugin`
+6. `check-env-vars`
+7. `build (tsc)`
+8. `typecheck (src + tests)`
+9. `lint (oxlint)`
+10. `tests + coverage`
+11. `prefetch native-loader (dry-run)`
+12. `test:python (build-seed)`
+13. `smoke (MCP client)`
+14. `docs:build (strict)`
+15. `codespell` — best-effort; warns and skips if `codespell` isn't installed
+<!-- /GENERATED:preflight-steps -->
+
+The list comes from `scripts/preflight-steps.mjs` (`npm run gen-facts` refreshes it). `test:python` needs `python3` on PATH; enable `codespell` with `pip install codespell`.
 
 Streams output live, prints a pass/fail summary with timings + a git-state footer, exits 1 on any required failure.
 
@@ -58,7 +66,9 @@ If green, skip to [How to release — one command](#how-to-release--one-command)
 
    Allowlist for the test (`SRC_ALLOWLIST`) — extend rather than carving exceptions in source.
 
-5. **New env-var read?** Declare it in `server.json packages[0].environmentVariables[]` AND keep `scripts/check-env-vars.mjs` ALLOWLIST in sync. `gen-docs` regenerates `docs/configuration.md` from `server.json`. Vars NOT part of obsidian-brain's public API (HF conventions like `HF_HOME`, XDG/platform conventions like `APPDATA`, legacy aliases) go on the ALLOWLIST with a one-line comment. `npm run check-env-vars` (in preflight + CI) catches drift either way.
+5. **New env-var read?** Declare it in `server.json packages[0].environmentVariables[]` AND add a commented `# NAME=` line for it to `.env.example`. `gen-docs` regenerates `docs/configuration.md` from `server.json`. A variable whose name is built at runtime (`OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>`) can't go in `server.json` — document the pattern in `docs/configuration.md` → *Per-tool and per-model overrides* and in `.env.example` instead. Vars NOT part of obsidian-brain's public API (HF conventions like `HF_HOME`, XDG/platform conventions like `APPDATA`, legacy aliases) go on the ALLOWLIST in `scripts/check-env-vars.mjs` with a one-line comment. `npm run check-env-vars` (in preflight + CI) fails on drift in any of these directions.
+
+6. **Don't type facts the code defines.** Tool counts, the list of tools that work without the plugin, preset names and counts, the preflight steps and the SQLite tables are filled in by `npm run gen-facts` through `<!-- GENERATED:… -->` slots. Copy an existing slot rather than typing the number; `gen-facts --check` (in preflight + CI) catches stale ones. Describe version compatibility as a rule ("the plugin's major.minor must match the server's"), never with example version numbers.
 
 ### Stacking releases on dev
 

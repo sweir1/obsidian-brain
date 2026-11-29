@@ -7,18 +7,20 @@
  */
 
 import type { ServerContext } from '../../src/context.js';
+import type { IndexStats } from '../../src/pipeline/indexer/types.js';
 
 export function spyIndexCalls(ctx: ServerContext): { indexCalls: string[] } {
   const indexCalls: string[] = [];
   ctx.pipeline.index = async (p: string) => {
     indexCalls.push(p);
+    // Only the counters these tests read; the rest default to zero.
     return {
       nodesIndexed: 0,
       nodesSkipped: 0,
       edgesIndexed: 0,
       communitiesDetected: 0,
       stubNodesCreated: 0,
-    };
+    } as IndexStats;
   };
   return { indexCalls };
 }

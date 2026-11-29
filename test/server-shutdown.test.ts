@@ -24,7 +24,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 describe('startServer — SIGTERM handler arm timing (v1.7.23 race fix)', () => {
   let initialSigtermCount: number;
   let initialSigintCount: number;
-  let serverPromise: Promise<unknown> | null = null;
 
   beforeEach(() => {
     initialSigtermCount = process.listenerCount('SIGTERM');
@@ -44,7 +43,6 @@ describe('startServer — SIGTERM handler arm timing (v1.7.23 race fix)', () => 
       process.off('SIGINT', sigintListeners[i]);
     }
     // Detach from the hanging createContext promise so the test isn't held open.
-    serverPromise = null;
     vi.restoreAllMocks();
   });
 
@@ -60,8 +58,8 @@ describe('startServer — SIGTERM handler arm timing (v1.7.23 race fix)', () => 
     const { startServer } = await import('../src/server.js');
 
     // Kick off startServer — it will await the never-resolving createContext.
-    // We don't await `serverPromise` itself; the assertion runs while it hangs.
-    serverPromise = startServer().catch((err) => {
+    // We don't await startServer() itself; the assertion runs while it hangs.
+    void startServer().catch((err) => {
       // Swallow any teardown errors so afterEach can clean up.
       return err;
     });
@@ -82,7 +80,7 @@ describe('startServer — SIGTERM handler arm timing (v1.7.23 race fix)', () => 
       createContext: vi.fn(() => new Promise(() => {})),
     }));
     const { startServer } = await import('../src/server.js');
-    serverPromise = startServer().catch(() => {});
+    void startServer().catch(() => {});
     await new Promise((resolve) => setImmediate(resolve));
 
     // Capture the new SIGTERM handler (the one startServer just added).

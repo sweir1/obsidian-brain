@@ -53,7 +53,7 @@ export function registerFindPathBetweenTool(
 
       const kg = KnowledgeGraph.fromStore(ctx.db, { includeStubs });
       const g = kg.graph();
-      const paths = findPaths(g, fromMatch.nodeId, toMatch.nodeId, maxDepth ?? 3);
+      const paths = findPaths(g, fromMatch.nodeId, toMatch.nodeId, maxDepth ?? 3, kg.toUndirected());
       if (includeCommon) {
         const common = commonNeighbors(g, fromMatch.nodeId, toMatch.nodeId);
         return { paths, common };

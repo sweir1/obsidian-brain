@@ -7,13 +7,15 @@ description: Why obsidian-brain is stdio-only, SQLite-backed, chunk-level — an
 
 This document explains *why* obsidian-brain is built the way it is. The [Quick start](getting-started.md) and [Tool reference](tools.md) cover *what* it does; this covers the decisions behind the structure, what each one trades away, and when you might want to revisit it.
 
+It describes the code as it is today. Planned changes — new tables, tools and providers — live in the [Roadmap](roadmap.md) until they ship.
+
 ## Module layout at a glance
 
 ```mermaid
 flowchart LR
     CLI["cli/<br/>(user entry)"] --> Server["server.ts"]
     CLI --> Pipeline["pipeline/"]
-    Server --> Tools["tools/<br/>(19 handlers)"]
+    Server --> Tools["tools/<br/>(one file per tool)"]
     Tools --> Pipeline
     Tools --> Search["search/"]
     Tools --> Graph["graph/"]
@@ -54,7 +56,7 @@ Incremental by default — only files whose `mtime` has changed go through parse
 
 ## Why stdio, not HTTP
 
-The single most consequential decision. `src/server.ts:56` instantiates a `StdioServerTransport` and nothing else — there is no HTTP listener, no SSE endpoint, no port binding anywhere in the codebase.
+The single most consequential decision. `startServer()` in `src/server.ts` instantiates a `StdioServerTransport` and nothing else — there is no HTTP listener, no SSE endpoint, no port binding anywhere in the codebase.
 
 Arguments for stdio:
 
@@ -71,7 +73,7 @@ The index is a single `better-sqlite3` file that holds everything: graph nodes, 
 Reference points in the code:
 
 - Schema: `src/store/db.ts` — `nodes`, `edges`, `communities`, `sync`, `chunks`, `index_metadata`, plus `embedder_capability` (per-model adaptive capacity + metadata cache) and `failed_chunks` (fault-tolerant skip log); the FTS5 virtual table `nodes_fts` (tokenizer `porter unicode61`); and two sqlite-vec virtual tables: `nodes_vec` (mean-pooled note-level vector, kept for compat) and `chunks_vec` (per-chunk vectors, the main retrieval target). The vec0 dim is reconciled against the embedder at runtime and `index_metadata` records the active embedding model/dim/provider so a mismatch on reboot triggers an auto-reindex (`src/pipeline/bootstrap.ts`). Auto-reindex also fires on schema-version bumps, prefix-strategy changes, and provider switches (Ollama ↔ transformers also wipes `embedder_capability` and `failed_chunks` so stale capacity / metadata can't poison the next pass). `embedder_capability` caches per-model `(advertised_max_tokens, discovered_max_tokens, method, dim, query_prefix, document_prefix, prefix_source, base_model, size_bytes, fetched_at)` keyed on `(embedder_id, model_hash)` so the chunker picks a safe token budget AND the embedder applies the correct query/document prefix without re-probing on every boot; the cache lives forever once written (HF model configs are immutable for a given revision), users invalidate explicitly via `obsidian-brain models refresh-cache`. `fetched_at` is informational — surfaced via `index_status` and used by `clearMetadataCache` as the "is this row populated?" sentinel. `failed_chunks` records `(chunk_id, note_id, reason, error_message, failed_at)` for any chunk the fault-tolerant loop skipped (surfaced via the `index_status` tool); reasons include `too-long`, `embed-error`, `note-too-long`, `note-embed-error`, and `no-embeddable-content` (empty / frontmatter-only / sub-`minChunkChars` notes recorded once, never retried). `deleteNode` cascades to the `communities` table via `pruneNodeFromCommunities` (`src/store/communities.ts`); that prune also regenerates each affected cluster's `summary` string via `buildSummary` so `nodeIds` and `summary` stay consistent.
-- Chunking: `src/embeddings/chunker.ts` (~337 LoC) — heading-aware recursive chunker, preserves code fences + `$$…$$` LaTeX via U+E000/U+E001 sentinel masking, dedups unchanged chunks across reindexes via SHA-256 content-hash so edits to a single section skip re-embedding the rest.
+- Chunking: `src/embeddings/chunker.ts` — heading-aware recursive chunker, preserves code fences + `$$…$$` LaTeX via U+E000/U+E001 sentinel masking, dedups unchanged chunks across reindexes via SHA-256 content-hash so edits to a single section skip re-embedding the rest. A chunk counts as unchanged only if its vector is stored (or it's recorded as too long for the model), so a chunk whose embed failed — say, while the embedding server was down — is retried on the next pass. All of a note's writes happen in one transaction, after its embeddings are computed.
 - Vector kNN: `src/store/embeddings.ts` + `src/store/chunks.ts` — `embedding MATCH ? AND k = ?` against `vec0`; chunk-level results group by `node_id` with max-score-per-note unless `unique: 'chunks'` is requested.
 - Full-text: `src/store/fulltext.ts` — FTS5 `MATCH` with `ORDER BY bm25(nodes_fts, 5.0, 1.0)` (5× title weight vs body) and `snippet()` for excerpts.
 - Hybrid fusion: `src/search/unified.ts` `hybrid()` — runs `semantic()` and `fulltext()` in parallel and fuses via Reciprocal Rank Fusion (RRF, k=60). This is the default `search` mode.
@@ -81,9 +83,9 @@ Why one file for all of it:
 
 - **One data dir, one backup, one invariant.** If you `cp` the SQLite file, you've copied the entire index atomically. If you delete `DATA_DIR`, everything resets cleanly. There is no "the vector DB is ahead of the graph DB" drift to reason about.
 - **Vault-relative path is the universal join key.** Every row everywhere uses the relative path (e.g. `Areas/Ideas/thought.md`) as its ID. Nodes, edges, embeddings, and sync all join on it. See `src/store/nodes.ts`, `src/store/edges.ts`, `src/store/embeddings.ts`.
-- **better-sqlite3 is synchronous and fast.** For a single-vault, single-user workload there is no concurrent writer, so we skip connection pooling and async ceremony entirely. `src/store/db.ts:25` sets `journal_mode = WAL` for safe reads during writes and that is the whole concurrency story.
+- **better-sqlite3 is synchronous and fast.** For a single-vault, single-user workload there is no concurrent writer, so we skip connection pooling and async ceremony entirely. `openDb()` in `src/store/db.ts` sets `journal_mode = WAL` for safe reads during writes and that is the whole concurrency story.
 
-**Stub-lifecycle helpers.** `src/store/nodes.ts` ships `pruneOrphanStubs`, `pruneAllOrphanStubs`, and `migrateStubToReal`. `move_note` and `delete_note` call these to clean up zero-inbound stubs left behind when a note is renamed or deleted; `create_note` repoints inbound edges from a matching stub to the new real note. `src/pipeline/indexer.ts` runs `resolveForwardStubs` + `pruneAllOrphanStubs` at the end of every `index()` call as a backstop.
+**Stub-lifecycle helpers.** `src/store/nodes.ts` ships `pruneOrphanStubs`, `pruneAllOrphanStubs`, and `migrateStubToReal`. `move_note` and `delete_note` call these to clean up zero-inbound stubs left behind when a note is renamed or deleted; `create_note` repoints inbound edges from a matching stub to the new real note. `IndexPipeline` (`src/pipeline/indexer/`) runs `resolveForwardStubs` + `pruneAllOrphanStubs` at the end of every `index()` call as a backstop.
 
 **FTS5 hyphen-safe queries.** `src/store/fts5-escape.ts` phrase-quotes user queries containing characters FTS5 treats as operators (`-`, `:`, `(`, `)`, `*`, etc.) so queries like `foo-bar-baz` don't crash. Pure-alphanumeric queries pass through unchanged, preserving `AND` / `OR` / `NEAR` for power users.
 
@@ -91,7 +93,7 @@ Tradeoff: sqlite-vec does a full scan for kNN. This is fine at the vault sizes w
 
 ## Database schema reference
 
-Two SQLite tables that don't have a single owning module ship with their definitions in `src/store/db.ts` and are surfaced here for reference when debugging cache-state issues (e.g. "why does my preset use the wrong dim?", "why isn't the prefix-strategy hash flipping when I'd expect it to?"). For the rest of the schema (`nodes`, `chunks`, `edges`, `chunks_vec`, `nodes_vec`, `communities`, `failed_chunks`, `sync`, `block_refs`), read the source — those are tightly coupled to their consumers in `src/store/`.
+Two SQLite tables that don't have a single owning module ship with their definitions in `src/store/db.ts` and are surfaced here for reference when debugging cache-state issues (e.g. "why does my preset use the wrong dim?", "why isn't the prefix-strategy hash flipping when I'd expect it to?"). The full set of tables is <!-- GENERATED:schema-tables -->`nodes`, `edges`, `communities`, `sync`, `index_metadata`, `chunks`, `nodes_fts`, `nodes_vec`, `chunks_vec`, `embedder_capability`, `failed_chunks`<!-- /GENERATED:schema-tables -->. For the ones not described here, read the source — they're tightly coupled to their consumers in `src/store/`.
 
 ### `index_metadata`
 
@@ -169,7 +171,7 @@ Emitted via `fs.writeSync(2, …)` (not `process.stderr.write`) so the bytes alw
 
 The default model is `Xenova/bge-small-en-v1.5`, run locally via `@huggingface/transformers` with `dtype: 'q8'` quantization (`src/embeddings/embedder.ts`).
 
-**Preset resolver.** Rather than requiring users to memorise HF model paths, `src/embeddings/presets.ts` maps seven named presets (`english`, `english-fast`, `english-quality`, `multilingual`, `multilingual-quality`, `multilingual-ollama`, `multilingual-openai`) to concrete model ids. `createEmbedder()` in `src/embeddings/factory.ts` always calls `resolveEmbeddingModel(process.env)` to determine which checkpoint to load, honouring the precedence `EMBEDDING_MODEL > EMBEDDING_PRESET > EMBEDDING_PROVIDER (that provider's default model) > default preset (english)`. The model stored in an existing index is never used to pick the embedder: on startup `bootstrap()` compares it with the resolved one and, if they differ, wipes the embedding state and re-indexes. Language-based recommendation (`src/embeddings/auto-recommend.ts`, which samples Unicode blocks across the vault's `.md` files to suggest `english` vs `multilingual`) is exposed as `obsidian-brain models recommend`; it is not applied automatically at startup. Tests that construct `TransformersEmbedder` directly bypass the factory and therefore bypass the preset resolver — the `DEFAULT_MODEL` constant in `embedder.ts` intentionally stays at `all-MiniLM-L6-v2` so those tests remain deterministic regardless of env state.
+**Preset resolver.** Rather than requiring users to memorise HF model paths, `src/embeddings/presets.ts` maps <!-- GENERATED:preset-count -->7<!-- /GENERATED:preset-count --> named presets (<!-- GENERATED:preset-list -->`english`, `english-fast`, `english-quality`, `multilingual`, `multilingual-quality`, `multilingual-ollama`, `multilingual-openai`<!-- /GENERATED:preset-list -->) to concrete model ids. `createEmbedder()` in `src/embeddings/factory.ts` always calls `resolveEmbeddingModel(process.env)` to determine which checkpoint to load, honouring the precedence `EMBEDDING_MODEL > EMBEDDING_PRESET > EMBEDDING_PROVIDER (that provider's default model) > default preset (english)`. The model stored in an existing index is never used to pick the embedder: on startup `bootstrap()` compares it with the resolved one and, if they differ, wipes the embedding state and re-indexes. Language-based recommendation (`src/embeddings/auto-recommend.ts`, which samples Unicode blocks across the vault's `.md` files to suggest `english` vs `multilingual`) is exposed as `obsidian-brain models recommend`; it is not applied automatically at startup. Tests that construct `TransformersEmbedder` directly bypass the factory and therefore bypass the preset resolver — the `DEFAULT_MODEL` constant in `embedder.ts` intentionally stays at `all-MiniLM-L6-v2` so those tests remain deterministic regardless of env state.
 
 **Metadata resolution chain.** Per-model metadata (output dim, max tokens, query / document prefix) is no longer hardcoded. After the preset resolver picks a model id and `embedder.init()` loads the weights, `src/embeddings/metadata-resolver.ts` runs through a six-step chain to populate the metadata that `embedder.embed()` and the chunker need:
 
@@ -192,12 +194,12 @@ Tradeoff: quality is measurably below modern API embeddings on hard semantic-sim
 
 ## Why incremental mtime sync
 
-Incremental mtime-based sync is the foundation both the live watcher and the scheduled fallback share. `src/pipeline/indexer.ts:41` implements the full-vault pipeline: parse vault, diff against `sync` state, upsert the diff, re-run community detection if anything changed. "Anything changed" counts deletions and an explicit `resolution` argument as well as mtime drift — without those, a delete-only run or a resolution-change-with-no-mtime-change would silently skip community refresh and leave ghost node ids in the `communities` table.
+Incremental mtime-based sync is the foundation both the live watcher and the scheduled fallback share. `IndexPipeline.index()` in `src/pipeline/indexer/index.ts` implements the full-vault pipeline: parse vault, diff against `sync` state, upsert the diff, re-run community detection if anything changed. "Anything changed" counts deletions and an explicit `resolution` argument as well as mtime drift — without those, a delete-only run or a resolution-change-with-no-mtime-change would silently skip community refresh and leave ghost node ids in the `communities` table.
 
 Why mtime-keyed incrementality:
 
-- **Incremental is cheap.** The indexer checks `stat.mtimeMs` against the stored mtime in `sync` (`src/pipeline/indexer.ts:159`); if the file hasn't changed it skips re-parsing and re-embedding entirely. A full re-scan of an already-indexed 10k-note vault costs roughly a `stat()` per file.
-- **The per-file primitive is shared between live and batch.** `indexSingleNote` (`src/pipeline/indexer.ts:87`) is what the watcher calls per debounced change; `index()` loops it across the whole vault. Both read the same mtime state, so any path can be reindexed from either entry point without drift.
+- **Incremental is cheap.** The indexer checks `stat.mtimeMs` against the stored mtime in `sync` (`IndexPipeline.applyNode()` in `src/pipeline/indexer/index.ts`); if the file hasn't changed it skips re-parsing and re-embedding entirely. A full re-scan of an already-indexed 10k-note vault costs roughly a `stat()` per file.
+- **The per-file primitive is shared between live and batch.** `indexSingleNote` (`src/pipeline/indexer/index.ts`) is what the watcher calls per debounced change; `index()` loops it across the whole vault. Both read the same mtime state, so any path can be reindexed from either entry point without drift.
 - **Robust to sleep/resume.** `systemd` with `Persistent=true` catches up on missed timer fires after the machine wakes; `launchd` with `StartInterval` does the equivalent on macOS. See `docs/launchd.md` and `docs/systemd.md` for the scheduled-fallback configs.
 - **The fallback exists because watchers across macOS / Linux / iCloud-synced folders are a known rabbit hole.** FSEvents silently drops events under high churn, inotify watchers die on move/rename under some filesystems, and iCloud Drive materialises files lazily. If the watcher misses an event on your setup, disable it (`OBSIDIAN_BRAIN_NO_WATCH=1`) and run `obsidian-brain index` on a timer instead.
 
@@ -207,7 +209,7 @@ Default behaviour: the watcher keeps the index live as you edit. If you disable 
 
 The scheduled-index model above is still the fallback. The default is a chokidar watcher spawned inside `obsidian-brain server`. See `src/pipeline/watcher.ts`. Chokidar uses the native platform API (FSEvents on macOS, inotify on Linux, ReadDirectoryChangesW on Windows), not polling, so idle CPU cost is effectively zero.
 
-Each change event is keyed by path and fed through a per-file debounce (`src/pipeline/watcher.ts:DEFAULT_DEBOUNCE_MS`, 3000 ms). Obsidian writes files on a ~2s autosave cadence, often multiple times during a single editing burst; the debounce collapses those into a single reindex per pause. When the debounce fires we call `indexSingleNote` (`src/pipeline/indexer.ts:indexSingleNote`) — the same primitive the write tools use, so incremental and batch paths share one code path: parse frontmatter + inline Dataview fields + wiki-links, re-embed, upsert node + edges, mark the graph dirty.
+Each change event is keyed by path and fed through a per-file debounce (`src/pipeline/watcher.ts:DEFAULT_DEBOUNCE_MS`, 3000 ms). Obsidian writes files on a ~2s autosave cadence, often multiple times during a single editing burst; the debounce collapses those into a single reindex per pause. When the debounce fires we call `indexSingleNote` (`IndexPipeline.indexSingleNote()` in `src/pipeline/indexer/index.ts`) — the same primitive the write tools use, so incremental and batch paths share one code path: parse frontmatter + inline Dataview fields + wiki-links, re-embed, upsert node + edges, mark the graph dirty.
 
 Community detection is debounced separately on 60 s (`OBSIDIAN_BRAIN_COMMUNITY_DEBOUNCE_MS`). Louvain runs over the entire graph and dominates cost on large vaults, so we batch it across many individual file changes. Per-file reindex stays snappy; community labels lag by up to a minute, which is fine because `detect_themes` is a background-style tool nobody refreshes every second.
 
@@ -218,10 +220,10 @@ When to disable (`OBSIDIAN_BRAIN_NO_WATCH=1`): vault on SMB/NFS/iCloud where FSE
 **Write-safety infrastructure.** Three tool modules support the `dryRun` / `apply_edit_preview` / `edits[]` / `from_buffer` flow:
 
 - `src/tools/preview-store.ts` — in-memory `Map<previewId, PendingEdit>` with 5-minute TTL and 50-entry cap. Process-global (stdio MCP is single-client per process).
-- `src/tools/apply-edit-preview.ts` — one of the 19 MCP tools. Reads the cached preview, guards against file-changed-since-preview, writes via temp+rename, reindexes.
+- `src/tools/apply-edit-preview.ts` — the `apply_edit_preview` MCP tool. Reads the cached preview, guards against file-changed-since-preview, writes via temp+rename, reindexes.
 - `src/tools/edit-buffer.ts` — per-path buffer (30-min TTL, 20-entry cap, 512 KB per entry) of last-failed `replace_window` content for `from_buffer: true` retries.
 - `src/vault/editor.ts` exports `applyEdit` + `bulkEditNote`; the latter chains edit modes in memory and writes atomically at the end.
-- New runtime dependency: `diff@^8` (kpdecker/jsdiff) for unified-diff generation.
+- Unified diffs are generated with the `diff` package (kpdecker/jsdiff).
 
 ## Why modular file layout
 
@@ -229,14 +231,19 @@ The directory layout is:
 
 - `src/server.ts` — MCP server bootstrap. Instantiates `McpServer`, wires `StdioServerTransport`, registers every tool, and starts the live watcher.
 - `src/config.ts` / `src/context.ts` — env parsing and the shared `ServerContext` object (DB handle, embedder, vault path, pipeline, writer, search) passed to every tool.
-- `src/cli/` — the `obsidian-brain` CLI entry point: `server`, `index`, `watch`, `search` subcommands.
-- `src/store/` — SQLite schema and per-table CRUD (`db`, `nodes`, `edges`, `embeddings`, `fulltext`, `communities`, `sync`).
+- `src/cli/` — the `obsidian-brain` CLI entry point: `server`, `index`, `watch`, `search`, `health` and `models` subcommands.
+- `src/store/` — SQLite schema (`db`) and per-table CRUD (`nodes`, `edges`, `chunks`, `embeddings`, `fulltext`, `communities`, `sync`, `metadata`), plus note renames (`rename`) and FTS5 query escaping (`fts5-escape`).
 - `src/embeddings/` — embedder backends (`embedder.ts` for TransformersEmbedder, `ollama.ts` for OllamaEmbedder, `openai-compatible.ts` for OpenAICompatibleEmbedder), the metadata-resolution chain (`metadata-resolver.ts`, `metadata-cache.ts`, `seed-loader.ts`, `hf-metadata.ts`), the user-config layer (`overrides.ts`, `user-config.ts`), the chunker (`chunker.ts`), the auto-recommend heuristic (`auto-recommend.ts`), the preset table (`presets.ts`), the embedder factory (`factory.ts`), and per-model adaptive capacity (`capacity.ts`).
-- `src/graph/` — graph construction (`builder`), centrality (`centrality`), Louvain community detection (`communities`), shortest paths (`pathfinding`), and the graphology-compat shim.
-- `src/vault/` — reading, writing, parsing, and editing `.md` files on disk; wiki-link resolution; fuzzy filename matching.
+- `src/graph/` — graph construction (`builder`), centrality (`centrality`), Louvain community detection (`communities`), shortest paths (`pathfinding`), and the graphology-compat shim. `KnowledgeGraph.fromStore()` caches the built graph per database connection and reuses it until the index changes (it watches SQLite's `data_version` and `total_changes()`, so writes from another process sharing `kg.db` count too); cached graphs are typed read-only.
+- `src/vault/` — reading, writing, parsing, and editing `.md` files on disk; wiki-link resolution; fuzzy filename matching. Four shared modules sit under every tool that writes:
+    - `paths.ts` — `resolveVaultPath()`, the single check that keeps a caller-supplied path inside the vault (no `..`, drive letters, control characters or hidden folders, and — for new files on Windows — no reserved names). Containment is checked on the path as written, so folders symlinked into the vault work as in Obsidian; a user-made symlink can lead outside the vault and tools follow it. No code path creates symlinks.
+    - `frontmatter.ts` — edits a property in place as a YAML document, so the rest of the block (dates, comments, quotes, order) is untouched.
+    - `link-rewrite.ts` — rewrites wiki links, markdown links, frontmatter links and `.canvas` references when a note moves.
+    - `fs-atomic.ts` — `writeFileAtomic()`: temp file + rename, so a crash never leaves a note half-written. A note that is itself a symlink is written through to its target.
+    - `walk.ts` — `listVaultDir()`, the folder lister every vault walk uses (indexer, link rewriting, `vault_health`). It follows symlinked folders and files as Obsidian does, and a per-walk set of real paths stops symlink loops and double counting.
 - `src/search/` — unified semantic + full-text search surface.
 - `src/resolve/` — fuzzy note-name resolution used by tools that accept human-typed note titles.
-- `src/pipeline/` — the indexing orchestrator (`indexer.ts`) that stitches vault parsing, store writes, embedding, and community detection together; plus the chokidar watcher (`watcher.ts`) that drives `indexSingleNote` on debounced file-change events.
+- `src/pipeline/` — the indexing orchestrator (`indexer/`) that stitches vault parsing, store writes, embedding, and community detection together; plus the chokidar watcher (`watcher.ts`) that drives `indexSingleNote` on debounced file-change events.
 - `src/tools/` — one file per MCP tool. `register.ts` is the shared Zod/schema helper + the `{data, context}` envelope wrapper — tools that return a `ContextualResult` get their `context.next_actions` serialised alongside `data`; tools that return a plain payload stay unchanged for backcompat. `hints.ts` holds the per-tool hint generators (`search`, `read_note`, `find_connections`, `delete_note` opt in).
 
 Why this shape:
@@ -253,15 +260,15 @@ Three capabilities only exist **inside a running Obsidian process** — not in t
 - **Obsidian Bases** — view rows are computed against Obsidian's metadata cache.
 - **Live-workspace / active-editor awareness** — which note is open and the cursor position only exist in the UI.
 
-For these we ship an **optional** [`obsidian-brain-plugin`](https://github.com/sweir1/obsidian-brain-plugin) that runs inside Obsidian and exposes a localhost-only HTTP endpoint with bearer-token auth. The standalone MCP server discovers the plugin via a vault-scoped discovery file at `{VAULT}/.obsidian/plugins/obsidian-brain-companion/discovery.json` and proxies the plugin-dependent tools through it. The proxied tools are `active_note`, `dataview_query` (also requires the third-party Dataview community plugin by blacksmithgu installed and enabled in the same vault), and `base_query` (also requires Obsidian ≥ 1.10.0 with the core Bases plugin enabled). The companion plugin must match the server's major.minor — server v1.7.x pairs with plugin v1.7.x. When the plugin is absent or Obsidian isn't running, those tools surface an actionable install message; every other tool keeps working.
+For these we ship an **optional** [`obsidian-brain-plugin`](https://github.com/sweir1/obsidian-brain-plugin) that runs inside Obsidian and exposes a localhost-only HTTP endpoint with bearer-token auth. The standalone MCP server discovers the plugin via a vault-scoped discovery file at `{VAULT}/.obsidian/plugins/obsidian-brain-companion/discovery.json` and proxies the plugin-dependent tools through it. The proxied tools are `active_note`, `dataview_query` (also requires the third-party Dataview community plugin by blacksmithgu installed and enabled in the same vault), and `base_query` (also requires Obsidian ≥ 1.10.0 with the core Bases plugin enabled). The companion plugin's major.minor version must match the server's. When the plugin is absent or Obsidian isn't running, those tools surface an actionable install message; every other tool keeps working.
 
 **Capability gating**: the plugin writes `capabilities: string[]` into `discovery.json` — current plugins emit `["status", "active", "dataview", "base"]`. `ObsidianClient.has(capability)` in `src/obsidian/client.ts` reads that list; capability-gated tools check before making the HTTP call and return a clean "upgrade your plugin to vX.Y.Z" error when the installed plugin is too old, instead of opaque 404s from missing routes. Plugins without the `capabilities` field (v0.1.x) are treated as `["status", "active"]` for backward compatibility.
 
 Why this shape (a plugin that's just a data provider, not an MCP server):
 
 - **Keeps the MCP surface stdio-only.** Putting the MCP server inside the plugin, as [`aaronsb/obsidian-mcp-plugin`](https://github.com/aaronsb/obsidian-mcp-plugin) does, forces HTTP transport, which is what trips the rmcp SSE bug in Jan. Our stdio server sidesteps that entirely (see Appendix).
-- **Keeps the "works without Obsidian" promise.** The standalone server and its 16 non-plugin-dependent tools (of 19 total) are fully functional with Obsidian closed.
-- **Plugin is a minimal data provider, not a full MCP implementation.** A few HTTP routes, ~5 KB of bundled code. The tool surface, auth, schema validation, and MCP protocol handling all live in the Node server where they already work.
+- **Keeps the "works without Obsidian" promise.** The standalone server and its <!-- GENERATED:standalone-tool-count -->16<!-- /GENERATED:standalone-tool-count --> non-plugin-dependent tools (of <!-- GENERATED:tool-count -->19<!-- /GENERATED:tool-count --> total) are fully functional with Obsidian closed.
+- **Plugin is a data provider, not a full MCP implementation.** It serves a few localhost HTTP routes (status, active note, Dataview, Bases). The tool surface, schema validation, and MCP protocol handling all live in the Node server where they already work.
 
 **Cloud embeddings** (OpenAI / Voyage / Cohere) are the one item in the "doesn't do" table that won't land via the plugin. Every default and every preset is local — zero egress, works offline. The `openai-compatible` provider exists for local servers (llama.cpp, LM Studio, vLLM, TEI); because it speaks a standard protocol it *can* be pointed at a hosted endpoint with `EMBEDDING_API_KEY`, but that is an explicit opt-in that sends note content off the machine, and it isn't a supported or tested configuration.
 

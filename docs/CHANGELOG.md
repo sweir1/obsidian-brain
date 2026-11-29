@@ -7,6 +7,77 @@ description: User-facing release notes. For full commit detail, see GitHub Relea
 
 User-facing release notes. For full commit-level detail see [GitHub Releases](https://github.com/sweir1/obsidian-brain/releases).
 
+## v1.8.3 — 2026-11-29 — write tools stay inside the vault, notes keep their formatting, faster indexing
+
+A patch release: one security fix, fixes for two ways a tool could damage a note and for notes left unsearchable after an embedding server outage, links that survive a `move_note`, better language detection, and faster indexing and graph tools. Nothing to configure, and no full reindex on upgrade.
+
+### When you upgrade
+
+- **Paths are stricter.** Write tools refuse paths outside the vault and hidden folders such as `.obsidian`, and `move_note` won't overwrite an existing file. On Windows, new notes and folders can't use names Windows can't hold (`CON`, `NUL`, names ending in a dot or space). Existing notes are unaffected.
+- **The first indexing pass may embed some notes.** It repairs chunks left without a search vector by an earlier embedding-server outage, and it indexes notes in folders you've symlinked into the vault, which were skipped before. Most vaults have neither.
+- **`reindex` keeps its 10-minute limit** even if you've lowered `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS`.
+- **`move_note` now also edits markdown links, frontmatter links and `.canvas` files,** including notes in folders excluded from the index — the same files Obsidian would update.
+- **New dependency:** [`yaml`](https://eemeli.org/yaml/), installed automatically.
+
+### Security
+
+- **Write tools can no longer reach outside the vault.** `create_note` and `move_note` used the folder, title or destination they were given as-is, so a path like `../../somewhere` wrote outside the vault, and a `move_note` destination such as `../../.zshrc` could replace a file in your home folder. Since these paths come from the AI, text inside a note or a web page could steer it there. Every tool that touches a file now goes through one shared check that refuses:
+  - `..` in a path
+  - drive letters (`C:\…`), network paths, and absolute paths outside the vault
+  - control characters
+  - hidden folders and files such as `.obsidian` and `.git`
+
+  This applies to `create_note`, `move_note`, `edit_note`, `apply_edit_preview`, `delete_note` and `link_notes`. A leading `/` still means the vault root, as before.
+- **On Windows, names Windows can't hold are refused up front** for new notes and folders — reserved device names (`CON`, `NUL`, `COM1`, … with any extension), names ending in a dot or space, and `< > : " | ? *` — instead of failing with an obscure error or creating a file you can't open. Existing notes with such names (say, `Con.md` synced from a Mac) stay readable and editable.
+- **Folders symlinked into the vault keep working**, with no setting: the check looks at the path as written, as Obsidian does. A symlink you create inside the vault can point outside it, and tools will follow it, just as Obsidian does; no tool can create a symlink. Editing a note that is itself a symlink now updates the file it points to and keeps the link.
+- **`move_note` never overwrites an existing file** at the destination, and `create_note` can't overwrite one even if it appears at the same moment.
+- `read_note` was already safe — it only reads notes from the index — and now has tests proving it.
+
+### Fixed
+
+- **Editing frontmatter no longer reformats it.** Changing one property with `edit_note`'s frontmatter mode rewrote the whole block: `created: 2026-11-29` became `2026-11-29T00:00:00.000Z` (so Obsidian stopped seeing a date), comments were deleted, quotes dropped and lists reformatted. Now only the property you change is touched. The same applies when `move_note` updates a `title:` and when `create_note` writes a new note (dates are written unquoted, so Obsidian reads them as dates). Frontmatter that isn't valid YAML is left alone with an error instead of being rewritten.
+- **`move_note` updates every link to the note, as Obsidian does:** markdown links (`[text](Folder/Note.md)`, relative, `%20`-encoded or `<bracketed>`, each kept in its own style), links in frontmatter properties, and file cards and links in `.canvas` files — not just `[[wiki links]]`. Notes in excluded folders are updated too, since their links still work in Obsidian. When two notes share a name, bare `[[Name]]` links that might mean the other note are left alone. `dryRun` reports exactly what a real move would change.
+- **Notes are no longer left without search vectors after the embedding server was down.** When Ollama or an OpenAI-compatible server couldn't be reached, the "connection refused" wasn't recognised (Node reports it as a plain "fetch failed"), so instead of stopping, indexing marked every chunk as failed — and once the server was back, those chunks were treated as unchanged and never embedded, so semantic search silently missed them. Indexing now stops when the server can't be reached, and any chunk without a vector is embedded on the next pass. Existing indexes repair themselves on the next pass; nothing to do. Chunks that are simply too long for the model are still skipped rather than retried every time.
+- **Notes in symlinked folders are indexed.** A full index pass skipped folders (and notes) symlinked into the vault, so they never showed up in search or the graph, although the live watcher picked up edits to them. They're now indexed like any other folder, as in Obsidian. A symlink loop, or two links to the same folder, can't make indexing run forever or count a note twice; broken links are skipped. `vault_health` and `move_note`'s link rewriting see the same files.
+- **Renaming a note while an index pass runs no longer fails the pass.** If a note was moved or deleted between the pass listing the vault and reading it, the whole pass stopped with an error (for example, a `move_note` during the background reindex). That note is now skipped and picked up next time.
+- **`index_status` failure counts are accurate:** a chunk that failed once and later embeds no longer stays listed as failed.
+- **One bad vector no longer stops indexing.** If the server returns a vector the index can't store (for example, a different size after the model behind it was swapped), that chunk is skipped and recorded, and indexing carries on.
+- **Every write is all-or-nothing.** Edits, link rewrites and title updates are written to a temporary file and swapped in, so a crash can't leave a note half-written.
+- **`models recommend` detects non-English vaults it used to miss.** It only counted a few non-Latin alphabets, so Croatian, French, German or Spanish vaults — and Korean and Greek ones — were judged English. It now checks whether notes read as English (any non-Latin script, or Latin-script text whose common words aren't English), ignoring frontmatter, code and links.
+- **`index_status` warns when the model doesn't match your notes:** a new `warnings` field with a `language_mismatch` entry appears when many of your notes don't look English but an English-only model is in use, and says which preset to switch to.
+- **`reindex` keeps its 10-minute limit.** Lowering `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` used to cut it short too; now only `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX` changes it.
+
+### Faster
+
+Nothing visible changes — the same results, sooner. (A server embedding a batch, llama.cpp especially, can differ from one-at-a-time embedding in the last decimal places; that doesn't change what search finds.)
+
+- **Indexing large vaults:** each note used to scan every link in the vault, which slowed indexing sharply as vaults grew. Links are now grouped once.
+- **Each note is saved in one step,** so a crash or a stopped embedding server mid-note leaves the previous version in place, to be retried next time. It's also faster.
+- **Graph tools** (`find_connections`, `find_path_between`, `detect_themes`, `rank_notes`) reuse the graph between calls and rebuild it only when the index changes — including changes made by another app sharing the index.
+- **OpenAI-compatible servers** (llama.cpp, LM Studio, vLLM, TEI) get chunks in batches of 16 instead of one request each. A server that doesn't accept batches still works, one chunk at a time. Batched vectors can differ from single ones in the last decimal places, as noted above.
+- **Ollama** gets up to 4 requests at once (how much that helps depends on Ollama's `OLLAMA_NUM_PARALLEL`). The vectors are identical to before.
+- **Busy servers are retried:** Ollama and OpenAI-compatible requests that get HTTP 429 or 503 are retried with backoff (honouring `Retry-After`), with a warning in the log.
+
+### Docs
+
+- Corrected everything that had drifted: the Node badge (22.12+), the plugin version rule, the architecture page (which described a table that doesn't exist yet), preset and tool counts, the CLI and development pages, the coverage and release guides, and `.env.example`, which now lists every variable.
+- New [Configuration → Per-tool and per-model overrides](configuration.md#per-tool-and-per-model-overrides) section for `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` and `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS_<MODEL_HASH>`.
+- Tool reference updated for the path rules, frontmatter behaviour, `move_note`'s link rewriting and `index_status` warnings. The README no longer claims nobody else ships graph analytics.
+- New troubleshooting entries for a refused path, a destination that already exists, frontmatter that isn't valid YAML, and the `language_mismatch` warning; the "missing embeddings" entry now covers an embedding-server outage.
+- `models recommend` and its docs describe the new language check; the architecture page covers the graph cache and when a chunk is re-embedded; the development guide lists `npm run typecheck` and `npm run lint`.
+
+### Development
+
+- **Checks that stop the docs drifting again:**
+  - counts and lists the docs repeat (tools, presets, preflight steps, SQLite tables) are filled in from the code by `npm run gen-facts`;
+  - the env-var check now covers `.env.example` and the configuration docs;
+  - a test fails on line-number references to the code, or on paths to files that don't exist;
+  - another fails on version numbers used as examples in compatibility rules.
+- **Tests are type-checked** (`npm run typecheck`), and the code is linted with oxlint (`npm run lint`) — typescript-eslint doesn't support TypeScript 7. Both run in preflight and CI.
+- New shared modules under `src/vault/` (`paths`, `frontmatter`, `link-rewrite`, `fs-atomic`, `walk` — one folder lister for every vault walk), `src/embeddings/` (`language`, `vault-language`, `request`) and `src/pipeline/indexer/embed-texts.ts` replace logic that was duplicated across tools.
+- New dependency: [`yaml`](https://eemeli.org/yaml/) for frontmatter edits. New dev dependency: `oxlint`.
+- 1,673 tests (was 1,388), plus an end-to-end run of the packed release driven over stdio like an MCP client.
+
 ## v1.8.2 — 2026-11-27 — exclude folders from the index, and `base_query` that works on current Obsidian
 
 Two user requests: a way to keep folders such as Claude Desktop's `Claude outputs/` out of the index, and a `base_query` that works with the `.base` files Obsidian actually writes. The `base_query` fixes ship in **companion plugin 1.8.1** — update the plugin too.

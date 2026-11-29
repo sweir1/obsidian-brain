@@ -1,6 +1,7 @@
 import type { Embedder, EmbedderMetadata } from './types.js';
 import { DEFAULT_OPENAI_COMPATIBLE_MODEL } from './presets.js';
 import { debugLog } from '../util/debug-log.js';
+import { fetchWithRetry } from './request.js';
 
 /**
  * Lifecycle states for an `OpenAICompatibleEmbedder`.
@@ -190,20 +191,53 @@ export class OpenAICompatibleEmbedder implements Embedder {
   async embed(text: string, taskType: 'document' | 'query' = 'document'): Promise<Float32Array> {
     this.lastError = null;
     try {
-      return await this.embedInner(text, taskType);
+      const raw = await this.postEmbeddings(this.applyPrefix(text, taskType));
+      const first = Array.isArray(raw.data) ? raw.data[0]?.embedding : undefined;
+      return this.toVector(first);
     } catch (err) {
       this.lastError = err instanceof Error ? err : new Error(String(err));
       throw this.lastError;
     }
   }
 
-  private async embedInner(text: string, taskType: 'document' | 'query'): Promise<Float32Array> {
-    // Prefix resolution — identical precedence to OllamaEmbedder, and for the
-    // same reason: the OpenAI protocol passes `input` through verbatim, so an
-    // asymmetric model only sees a task prefix if WE inject it client-side.
-    //   1. Authoritative resolved metadata (override / seed / HF / README).
-    //   2. Hardcoded family heuristics, for the init-time probe and for models
-    //      the resolver could only attribute as `fallback` / `none`.
+  /**
+   * Embed several texts in ONE `/v1/embeddings` request (`input: string[]`).
+   * Vectors are matched back to inputs by each item's `index` field (the
+   * OpenAI contract), falling back to response order when a server omits
+   * it. Rejects if the request fails or the response doesn't carry exactly
+   * one usable vector per input; the indexer then retries the items one at a
+   * time so a single bad input only costs itself.
+   */
+  async embedBatch(texts: string[], taskType: 'document' | 'query' = 'document'): Promise<Float32Array[]> {
+    if (texts.length === 0) return [];
+    this.lastError = null;
+    try {
+      const raw = await this.postEmbeddings(texts.map((t) => this.applyPrefix(t, taskType)));
+      const data = Array.isArray(raw.data) ? raw.data : [];
+      if (data.length !== texts.length) {
+        throw new Error(
+          `Embedding server at ${this.baseUrl} returned ${data.length} vectors for a batch of ${texts.length}.`,
+        );
+      }
+      const ordered = data.every((d) => typeof d.index === 'number')
+        ? [...data].sort((a, b) => (a.index as number) - (b.index as number))
+        : data;
+      return ordered.map((d) => this.toVector(d.embedding));
+    } catch (err) {
+      this.lastError = err instanceof Error ? err : new Error(String(err));
+      throw this.lastError;
+    }
+  }
+
+  /**
+   * Prefix resolution — identical precedence to OllamaEmbedder, and for the
+   * same reason: the OpenAI protocol passes `input` through verbatim, so an
+   * asymmetric model only sees a task prefix if WE inject it client-side.
+   *   1. Authoritative resolved metadata (override / seed / HF / README).
+   *   2. Hardcoded family heuristics, for the init-time probe and for models
+   *      the resolver could only attribute as `fallback` / `none`.
+   */
+  private applyPrefix(text: string, taskType: 'document' | 'query'): string {
     const isAuthoritative =
       this._metadata !== null &&
       this._metadata.prefixSource !== 'fallback' &&
@@ -214,14 +248,21 @@ export class OpenAICompatibleEmbedder implements Embedder {
         : this._metadata!.documentPrefix
       : this.getPrefix(taskType);
     // `replaceAll`, not `replace`: multi-`{text}` seed templates exist.
-    const input = prefix.includes('{text}') ? prefix.replaceAll('{text}', text) : prefix + text;
+    return prefix.includes('{text}') ? prefix.replaceAll('{text}', text) : prefix + text;
+  }
 
+  /** POST to `/v1/embeddings` (with the shared 429/503 retry) and return the
+   *  parsed body, converting transport and HTTP failures into actionable
+   *  errors. */
+  private async postEmbeddings(
+    input: string | string[],
+  ): Promise<{ data?: Array<{ embedding?: unknown; index?: unknown }> }> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
 
     let res: Response;
     try {
-      res = await fetch(`${this.baseUrl}/v1/embeddings`, {
+      res = await fetchWithRetry(`${this.baseUrl}/v1/embeddings`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ model: this.model, input }),
@@ -253,14 +294,18 @@ export class OpenAICompatibleEmbedder implements Embedder {
     }
 
     const raw = (await res.json()) as {
-      data?: Array<{ embedding?: unknown }>;
+      data?: Array<{ embedding?: unknown; index?: unknown }>;
       error?: { message?: string };
     };
     if (raw.error?.message) {
       throw new Error(`Embedding server returned an error: ${raw.error.message}`);
     }
-    const first = Array.isArray(raw.data) ? raw.data[0]?.embedding : undefined;
-    const flat = coerceVector(first);
+    return raw;
+  }
+
+  /** Turn one response `embedding` into a checked, normalised vector. */
+  private toVector(embedding: unknown): Float32Array {
+    const flat = coerceVector(embedding);
     if (flat === null || flat.length === 0) {
       throw new Error(
         `Embedding server at ${this.baseUrl} returned no usable vector for model "${this.model}". ` +
