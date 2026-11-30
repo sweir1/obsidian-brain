@@ -261,6 +261,22 @@ describe('models recommend', () => {
     expect(parsed.reason).toBeTruthy();
   });
 
+  it('maps a multilingual-quality recommendation to multilingual-e5-base in the same JSON shape', async () => {
+    process.env.VAULT_PATH = '/test/vault';
+    mockAutoRecommendPreset.mockResolvedValue({
+      preset: 'multilingual-quality',
+      reason: 'vault scan (3 of 3 classifiable notes (100%) look non-English; multilingual-quality is a larger download (~280 MB) than multilingual (~135 MB) but retrieves better)',
+      skipped: false,
+    });
+
+    const { stdout } = await runModels(['recommend']);
+    const parsed = JSON.parse(stdout);
+    expect(parsed.preset).toBe('multilingual-quality');
+    expect(parsed.model).toBe('Xenova/multilingual-e5-base');
+    expect(parsed.reason).toContain('~280 MB');
+    expect(parsed.skipped).toBe(false);
+  });
+
   it('renders skipped result with skipped=true when model already set', async () => {
     process.env.VAULT_PATH = '/test/vault';
     mockAutoRecommendPreset.mockResolvedValue({

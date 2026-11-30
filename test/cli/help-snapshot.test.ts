@@ -94,6 +94,14 @@ describe('CLI help-text snapshots', () => {
                               embedding state on its own; \`--drop\` is for forcing a
                               from-scratch rebuild when something else has gone wrong.
                               (default: false)
+        --check-repairs       Report what the one-time index repair would change —
+                              notes to re-chunk (cut-off, skipped or oversized chunks,
+                              or a dropped closing paragraph), vectors to normalise —
+                              and roughly how many embeddings that needs. Repairs and
+                              re-indexes nothing; refuses if this shell is configured
+                              for a different model than the index (default: false)
+        --run-repairs         Run the index repair again even if it already ran, then
+                              index (default: false)
         -h, --help            display help for command
       "
     `);
@@ -168,10 +176,10 @@ describe('CLI help-text snapshots', () => {
         -h, --help               display help for command
 
       Commands:
-        list [options]           List embedding models. By default shows the 6
-                                 hardcoded presets; pass --all to surface every entry
-                                 in the bundled MTEB-derived seed (~348 models).
-                                 --filter narrows by substring on model id.
+        list [options]           List embedding models. By default shows the built-in
+                                 presets; pass --all to surface every entry in the
+                                 bundled MTEB-derived seed. --filter narrows by
+                                 substring on model id.
         recommend                Inspect the vault and recommend the best embedding
                                  preset. Reads VAULT_PATH from env.
         prefetch [preset]        Warm the HF cache for a preset's model. Defaults to

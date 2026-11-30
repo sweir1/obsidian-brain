@@ -125,85 +125,99 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
   });
 
   // -------------------------------------------------------------------------
-  // "Too long" error families — all should skip, not throw
+  // "Too long" error families — the chunk is split and retried, never lost
   // -------------------------------------------------------------------------
 
-  it('one chunk throws "input length exceeds" → skipped, others succeed', async () => {
-    // Two-section note → two chunks. Call 0 is the first chunk embed.
-    // Call 1 is the second chunk embed. Call 2 is the note-level embed.
+  it('one chunk throws "input length exceeds" → split in two and retried, nothing lost', async () => {
+    // Two-section note → two chunks. Call 0 is the first chunk's embed; it
+    // fails as too long, so that chunk is split and its halves embedded.
     writeNote(tmpVault, 'big-note.md', makeMultiSectionNote(2));
 
     const embedder = new FaultyOnCallEmbedder(0, 'input length exceeds the context length of 512');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1); // the note itself still indexed
   });
 
-  it('one chunk throws "maximum context length" → skipped', async () => {
+  it('one chunk throws "maximum context length" → split and retried', async () => {
     writeNote(tmpVault, 'ctx-note.md', makeMultiSectionNote(2));
 
     const embedder = new FaultyOnCallEmbedder(0, 'This exceeds the maximum context length for this model');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
-  it('one chunk throws ONNX "Cannot broadcast" → skipped', async () => {
+  it('one chunk throws ONNX "Cannot broadcast" → split and retried', async () => {
     writeNote(tmpVault, 'onnx-note.md', makeMultiSectionNote(1));
 
     const embedder = new FaultyOnCallEmbedder(0, 'Cannot broadcast [1, 512] to [1, 256]');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
-  it('one chunk throws "too many tokens" → skipped', async () => {
+  it('one chunk throws "too many tokens" → split and retried', async () => {
     writeNote(tmpVault, 'tokens-note.md', makeMultiSectionNote(1));
 
     const embedder = new FaultyOnCallEmbedder(0, 'too many tokens in the sequence (1024 > 512)');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
-  it('one chunk throws "input_too_long" → skipped', async () => {
+  it('one chunk throws "input_too_long" → split and retried', async () => {
     writeNote(tmpVault, 'itl-note.md', makeMultiSectionNote(1));
 
     const embedder = new FaultyOnCallEmbedder(0, 'input_too_long: sequence exceeds max length');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
-  it('one chunk throws "shape mismatch" → skipped', async () => {
+  it('one chunk throws "shape mismatch" → split and retried', async () => {
     writeNote(tmpVault, 'shape-note.md', makeMultiSectionNote(1));
 
     const embedder = new FaultyOnCallEmbedder(0, 'shape mismatch: expected [1, 384] got [1, 512]');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
-  it('one chunk throws "context length" → skipped', async () => {
+  it('one chunk throws "context length" → split and retried', async () => {
     writeNote(tmpVault, 'cl-note.md', makeMultiSectionNote(1));
 
     const embedder = new FaultyOnCallEmbedder(0, 'context length exceeded');
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
@@ -211,7 +225,7 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
   // Regression: ONNX "neural network" must NOT be treated as dead-embedder
   // -------------------------------------------------------------------------
 
-  it('ONNX "neural network input tensor shape mismatch" → skipped (not dead)', async () => {
+  it('ONNX "neural network input tensor shape mismatch" → split and retried (not a dead embedder)', async () => {
     // The old /network/i regex would have matched "neural network" and re-thrown,
     // aborting the whole reindex. The narrowed pattern must classify this as
     // too-long (skip) instead.
@@ -224,7 +238,9 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
     const pipeline = new IndexPipeline(db, embedder);
     const stats = await pipeline.index(tmpVault);
 
-    expect(stats.chunksSkipped).toBe(1);
+    // The failing chunk was split in two and both halves embedded on retry.
+    expect(stats.chunksSkipped).toBe(0);
+    expect((db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n).toBe(0);
     expect(stats.nodesIndexed).toBe(1);
   });
 
@@ -282,7 +298,7 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
       });
 
     try {
-      const embedder = new FaultyOnCallEmbedder(0, 'input length exceeds the context length');
+      const embedder = new FaultyOnCallEmbedder(0, 'some totally unexpected embedder error XYZ');
       const pipeline = new IndexPipeline(db, embedder);
       await pipeline.index(tmpVault);
     } finally {
@@ -321,7 +337,7 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
     expect(summaryLine).toBeUndefined();
   });
 
-  it('emits per-chunk skip log line with correct node/chunk/chars fields', async () => {
+  it('logs a split-and-retry line with the node and size when a chunk is too long', async () => {
     writeNote(tmpVault, 'skip-line-note.md', makeMultiSectionNote(1));
 
     const stderrLines: string[] = [];
@@ -340,13 +356,10 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
       stderrSpy.mockRestore();
     }
 
-    const skipLine = stderrLines.find((l) =>
-      l.includes('chunk too large for embedder') && l.includes('skipping'),
-    );
-    expect(skipLine).toBeDefined();
-    expect(skipLine).toMatch(/node: skip-line-note\.md/);
-    expect(skipLine).toMatch(/chunk: \d+/);
-    expect(skipLine).toMatch(/chars: \d+/);
+    const splitLine = stderrLines.find((l) => l.includes('chunk too long for the model') && l.includes('splitting'));
+    expect(splitLine).toBeDefined();
+    expect(splitLine).toMatch(/node: skip-line-note\.md/);
+    expect(splitLine).toMatch(/chars: \d+/);
   });
 
   it('emits unrecognised-error skip log for unknown errors', async () => {
@@ -369,7 +382,7 @@ describe('IndexPipeline — fault tolerance (per-chunk embed)', () => {
     }
 
     const warnLine = stderrLines.find((l) =>
-      l.includes('unrecognised error') && l.includes('skipping'),
+      l.includes('chunk embed failed') && l.includes('skipping') && l.includes('XYZ'),
     );
     expect(warnLine).toBeDefined();
   });

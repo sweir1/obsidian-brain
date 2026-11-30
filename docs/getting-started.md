@@ -32,7 +32,7 @@ For every other MCP client (Claude Code, Cursor, VS Code, Jan, Windsurf, Cline, 
 
 ## First boot
 
-On first launch the server auto-indexes your vault and downloads the default embedding model (`Xenova/bge-small-en-v1.5` via preset `english`, ~34 MB). Initial `tools/list` may block for **30–60 s** — subsequent starts are instant. See [Architecture → indexing](architecture.md) for why.
+On first launch the server downloads the default embedding model (`Xenova/bge-small-en-v1.5` via preset `english`, ~34 MB) and indexes your vault. Both happen in the background: the server answers `initialize` and `tools/list` straight away, so the tools appear in your client at once. Until the model is loaded, semantic and hybrid `search` return `{status: "preparing"}` with a message instead of results, and `search({mode: "fulltext"})` finds notes once the first index has written them. Indexing takes under a minute for a small vault and a few minutes for thousands of notes. Subsequent starts are instant. See [Architecture → indexing](architecture.md) for how indexing works.
 
 Per-model metadata (output dim, max tokens, query / document prefix) for canonical presets is bundled inside the npm tarball at `data/seed-models.json` (refreshed at every release from MTEB's curated registry). For BYOM models (`EMBEDDING_MODEL=any/hf-id`) the server fetches metadata from HuggingFace once on first use and caches it per-vault forever (invalidate via `obsidian-brain models refresh-cache`). See [Models → How model metadata is resolved](models.md#how-model-metadata-is-resolved).
 
@@ -45,9 +45,9 @@ All configuration is via environment variables. Only `VAULT_PATH` is required.
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `VAULT_PATH` | **yes** | — | Absolute path to the vault (folder of `.md` files). |
-| `DATA_DIR` | no | `$XDG_DATA_HOME/obsidian-brain` or `$HOME/.local/share/obsidian-brain` | Where the SQLite index + embedding cache live. |
+| `DATA_DIR` | no | `$XDG_DATA_HOME/obsidian-brain` or `$HOME/.local/share/obsidian-brain` | Where the SQLite index lives. Downloaded models go to the transformers.js cache instead (set `TRANSFORMERS_CACHE` to move it). |
 | `EMBEDDING_PRESET` | no | `english` | Preset name. Options: <!-- GENERATED:preset-list -->`english`, `english-fast`, `english-quality`, `multilingual`, `multilingual-quality`, `multilingual-ollama`, `multilingual-openai`<!-- /GENERATED:preset-list -->. See [Models](models.md) for the full table. Ignored if `EMBEDDING_MODEL` is set. |
-| `EMBEDDING_MODEL` | no | *(resolved from preset)* | Power-user override: any transformers.js checkpoint (with `EMBEDDING_PROVIDER=transformers`) Ollama model name (with `EMBEDDING_PROVIDER=ollama`), or the model label for an OpenAI-compatible server (with `EMBEDDING_PROVIDER=openai-compatible`). Takes precedence over `EMBEDDING_PRESET`. Switching models (or providers) triggers an automatic reindex on next boot — no `--drop` required. |
+| `EMBEDDING_MODEL` | no | *(resolved from preset)* | Power-user override: any transformers.js checkpoint (with `EMBEDDING_PROVIDER=transformers`), Ollama model name (with `EMBEDDING_PROVIDER=ollama`), or the model label for an OpenAI-compatible server (with `EMBEDDING_PROVIDER=openai-compatible`). Takes precedence over `EMBEDDING_PRESET`. Switching models (or providers) triggers an automatic reindex on next boot — no `--drop` required. |
 | `EMBEDDING_PROVIDER` | no | `transformers` | Embedder backend: `transformers` (local, zero setup), `ollama` (routes through a local Ollama server via `/api/embeddings`), or `openai-compatible` (any server speaking `POST /v1/embeddings` — llama.cpp, LM Studio, vLLM, TEI; aliases `llamacpp`, `lmstudio`, `vllm`, `tei`, `openai` and others). See [Embedding model](embeddings.md#alternative-provider-llamacpp-and-other-openai-compatible-servers). |
 | `EMBEDDING_BASE_URL` | no | `http://localhost:8080` | Only read when `EMBEDDING_PROVIDER=openai-compatible`. A trailing `/v1` is stripped. |
 | `EMBEDDING_DIM` | no | unset | Declared output dim for an OpenAI-compatible server. If unset, the server spends one probe embed at startup to learn it. |

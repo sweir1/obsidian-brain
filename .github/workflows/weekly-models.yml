@@ -1,0 +1,91 @@
+# weekly-models.yml — weekly real-model check for the `multilingual-quality`
+# preset (Xenova/multilingual-e5-base, ~280 MB).
+#
+# Runs test/embeddings/multilingual-quality-long.test.ts, which embeds
+# ~1,000- and ~5,000-token notes in Croatian, German, Japanese, Russian and
+# Arabic through the repo's TransformersEmbedder and checks a Croatian
+# retrieval ranking. That file is skipped unless OB_WEEKLY_MODELS=1, so the
+# per-PR CI never downloads the model; this workflow is the only place it runs.
+#
+# Why weekly: the model and its runtime come from outside this repo
+# (Hugging Face Hub, transformers.js, onnxruntime-node). A regression there,
+# like the old token_type_ids failure on long notes (transformers.js#267),
+# should surface within a week instead of in a user's index.
+#
+# Validation only: no publish, no tags, no writes to the repo.
+
+name: Weekly model check
+
+on:
+  schedule:
+    # Mondays 06:00 UTC.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-models
+  cancel-in-progress: false
+
+env:
+  # The embedder reads this at module load (src/embeddings/embedder.ts), so
+  # the model lands in a workspace path actions/cache can restore and save.
+  TRANSFORMERS_CACHE: ${{ github.workspace }}/.cache/huggingface
+  OB_WEEKLY_MODELS: "1"
+
+jobs:
+  multilingual-quality:
+    name: multilingual-quality on long notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Restore multilingual-e5-base cache
+        # Split restore/save (same pattern as ci.yml) so a partial download
+        # from a killed run is never saved under the key.
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        id: hf-cache-restore
+        with:
+          path: ${{ github.workspace }}/.cache/huggingface
+          key: hf-models-multilingual-e5-base-v1
+
+      - name: Prefetch Xenova/multilingual-e5-base (with retries)
+        # Uses the shared prefetch helper (retries, corrupt-cache recovery)
+        # so a flaky Hugging Face download fails here with a clear message
+        # rather than as an opaque error inside the test.
+        id: prefetch
+        run: |
+          node --input-type=module -e "
+            const { prefetchModel } = await import('./dist/embeddings/prefetch.js');
+            const r = await prefetchModel('Xenova/multilingual-e5-base', { maxAttempts: 4 });
+            console.log('[prefetch]', r.model, 'dim=' + r.dim, 'attempts=' + r.attempts);
+          "
+
+      - name: Save multilingual-e5-base cache
+        if: steps.prefetch.outcome == 'success' && steps.hf-cache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ github.workspace }}/.cache/huggingface
+          key: hf-models-multilingual-e5-base-v1
+
+      - name: Long multilingual notes test
+        run: npx vitest run test/embeddings/multilingual-quality-long.test.ts

@@ -7,7 +7,7 @@
 
 A standalone Node MCP server that gives Claude (and any other MCP client) **semantic search + knowledge graph + vault editing** over an Obsidian vault. Runs as one local stdio process — no plugin, no HTTP bridge, no API key, nothing hosted. Your vault content never leaves your machine.
 
-> 📖 **Full docs → [sweir1.github.io/obsidian-brain](https://sweir1.github.io/obsidian-brain/)**
+> 📖 **Full docs → [obsidianbrain.dev](https://obsidianbrain.dev/)**
 > **Companion plugin** → [`sweir1/obsidian-brain-plugin`](https://github.com/sweir1/obsidian-brain-plugin) (optional — unlocks `active_note`, `dataview_query`, `base_query`)
 
 **Contents** — [Why](#why-obsidian-brain) · [Quick start](#quick-start) · [What you get](#what-you-get) · [How it works](#how-it-works) · [Companion plugin](#companion-plugin-optional) · [Troubleshooting](#troubleshooting) · [Recent releases](#recent-releases)
@@ -53,7 +53,7 @@ Wire obsidian-brain into your MCP client. Example for **Claude Desktop** (`~/Lib
 Quit Claude Desktop (⌘Q on macOS) and relaunch. That's it.
 
 > [!NOTE]
-> On first boot the server auto-indexes your vault and downloads a ~34 MB embedding model. Tools may take 30–60 s to appear in the client. Subsequent boots are instant.
+> On first boot the server downloads a ~34 MB embedding model and indexes your vault in the background. The tools appear in the client straight away; until the model is ready, semantic search answers with a "preparing" status, and full-text search finds notes once they're indexed. Indexing takes under a minute for a small vault and a few minutes for thousands of notes. Subsequent boots are instant.
 
 > [!TIP]
 > **Not a developer?** The [macOS walkthrough](docs/install-mac-nontechnical.md) covers Homebrew, Node, the GUI-app PATH fix, and Full Disk Access step-by-step.
@@ -62,7 +62,6 @@ Quit Claude Desktop (⌘Q on macOS) and relaunch. That's it.
 
 → Full env-var reference: [Configuration](docs/configuration.md)
 → Model / preset / Ollama details: [Embedding model](docs/embeddings.md)
-→ Migrating from aaronsb's plugin: [Migration guide](docs/migration-aaronsb.md)
 
 ## What you get
 
@@ -111,9 +110,9 @@ Keep the plugin's **major.minor version the same as the server's**. Patch versio
 
 Four most common:
 
-- **"Connector has no tools available"** in Claude Desktop — usually the server crashed at startup. Check `~/Library/Logs/Claude/mcp-server-obsidian-brain.log`. Fix: `npm install -g obsidian-brain@latest`, quit Claude (⌘Q), relaunch.
+- **"Connector has no tools available"** in Claude Desktop — usually the server crashed at startup. Check `~/Library/Logs/Claude/mcp-server-obsidian-brain.log`. Fix: `rm -rf ~/.npm/_npx` to clear a half-updated npx cache, quit Claude (⌘Q), relaunch.
 - **`ERR_DLOPEN_FAILED` / `NODE_MODULE_VERSION` mismatch** — `better-sqlite3` built against a different Node ABI. Fix: `PATH=/opt/homebrew/bin:$PATH npm rebuild -g better-sqlite3`.
-- **`Vault path not configured`** — `VAULT_PATH` is unset. Set it in the `env` block of your client config or shell.
+- **`VAULT_PATH is not set`** — the server doesn't know where your vault is. Set it in the `env` block of your client config or shell.
 - **Old version loading via `npx`** (your client still shows the previous release after a publish) — stale npx cache. Fix: `rm -rf ~/.npm/_npx`, then restart your client. Keeping `@latest` in your config prevents this.
 
 → Full troubleshooting guide (watcher not firing, stale index, running multiple clients, timeouts, embedding-dim mismatch, log locations): [docs/troubleshooting.md](docs/troubleshooting.md)
@@ -129,10 +128,6 @@ Four most common:
 <!-- /GENERATED:recent-releases -->
 
 → Full changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md) · Forward plan: [docs/roadmap.md](docs/roadmap.md) · Build from source: [docs/development.md](docs/development.md)
-
-## Credits
-
-Thanks to [`obra/knowledge-graph`](https://github.com/obra/knowledge-graph) and [`aaronsb/obsidian-mcp-plugin`](https://github.com/aaronsb/obsidian-mcp-plugin) for the ideas and code this project draws on. Also [Xenova/transformers.js](https://github.com/xenova/transformers.js) (local embeddings), [graphology](https://graphology.github.io/) (graph analytics), and [sqlite-vec](https://github.com/asg017/sqlite-vec) (vector search in SQLite).
 
 ## Related projects
 

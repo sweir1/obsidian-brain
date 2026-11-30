@@ -133,6 +133,6 @@ export function languageMismatchWarning(db: DatabaseHandle, modelId: string): To
     message:
       `${who} don't look English (${result.reason}), but the index uses an English-only model (${modelId}). ` +
       `Search quality for those notes will be poor. ` +
-      `Set EMBEDDING_PRESET=multilingual (or multilingual-ollama / multilingual-openai) and restart; the vault re-indexes automatically.`,
+      `Set EMBEDDING_PRESET=multilingual-quality (or multilingual / multilingual-ollama / multilingual-openai) and restart; the vault re-indexes automatically.`,
   };
 }

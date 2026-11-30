@@ -45,8 +45,8 @@ die()   { printf '\n%sError:%s %s\n' "$C_RED" "$C_RESET" "$1" >&2; exit 1; }
 on_error() {
   local exit_code=$?
   printf '\n%s✗ Step "%s" failed (exit %d).%s\n' "$C_RED" "$CURRENT_STEP" "$exit_code" "$C_RESET" >&2
-  printf '  Troubleshooting: https://sweir1.github.io/obsidian-brain/troubleshooting/\n' >&2
-  printf '  Manual walkthrough: https://sweir1.github.io/obsidian-brain/install-mac-nontechnical/\n' >&2
+  printf '  Troubleshooting: https://obsidianbrain.dev/troubleshooting/\n' >&2
+  printf '  Manual walkthrough: https://obsidianbrain.dev/install-mac-nontechnical/\n' >&2
 }
 trap on_error ERR
 
@@ -96,7 +96,7 @@ if [[ "$OS" != "Darwin" ]]; then
 This installer is for macOS only.
 
 For Linux / Windows setup see:
-  https://sweir1.github.io/obsidian-brain/install-clients/
+  https://obsidianbrain.dev/install-clients/
 
 Detected OS: $OS
 EOF
@@ -179,7 +179,7 @@ else
     note "Node not found — installing via Homebrew."
   fi
   brew install node
-  node_version_ok || die "Node install completed but 'node -v' still reports an unsupported version. See https://sweir1.github.io/obsidian-brain/install-mac-nontechnical/#step-3-install-node-2212."
+  node_version_ok || die "Node install completed but 'node -v' still reports an unsupported version. See https://obsidianbrain.dev/install-mac-nontechnical/#step-3-install-node-2212."
   ok "Node $(node -v) installed"
 fi
 
@@ -379,7 +379,7 @@ previous Node version. Clean it and re-run this installer:
 
   rm -rf ~/.npm/_npx
 
-See: https://sweir1.github.io/obsidian-brain/troubleshooting/#err_dlopen_failed-node_module_version-mismatch
+See: https://obsidianbrain.dev/troubleshooting/#err_dlopen_failed-node_module_version-mismatch
 EOF
   exit 1
 fi
@@ -461,7 +461,7 @@ In the Full Disk Access list:
 
 Without Full Disk Access the embedding-model download will hang silently and
 search will return zero results (see
-https://sweir1.github.io/obsidian-brain/troubleshooting/#macos-vault-reads-fail-or-the-embedding-model-download-hangs-silently).
+https://obsidianbrain.dev/troubleshooting/#macos-vault-reads-fail-or-the-embedding-model-download-hangs-silently).
 
 EOF
 
@@ -497,18 +497,19 @@ ${C_GREEN}${C_BOLD}✓ obsidian-brain is now wired into Claude Desktop.${C_RESET
    Vault: ${C_BOLD}$VAULT${C_RESET}
    Config: ${C_DIM}$CLAUDE_CFG${C_RESET}
 
-${C_BOLD}First launch:${C_RESET} Claude Desktop downloads a ~34 MB embedding model and
-indexes your vault. Tools may take 30–60 seconds to appear in the palette.
-This is normal — see https://sweir1.github.io/obsidian-brain/#first-boot.
+${C_BOLD}First launch:${C_RESET} obsidian-brain downloads a ~34 MB embedding model and
+indexes your vault in the background. The tools appear right away; until the
+model is ready, searches may say the server is still preparing. This is
+normal — see https://obsidianbrain.dev/getting-started/#first-boot.
 
 ${C_BOLD}Try it out:${C_RESET}
    Open Claude Desktop, then say:
    "Use search to find notes about the most recent thing I wrote."
 
 ${C_BOLD}Installing for other MCP clients${C_RESET} (Cursor, Claude Code, VS Code, Jan, …)?
-   https://sweir1.github.io/obsidian-brain/install-clients/
+   https://obsidianbrain.dev/install-clients/
 
 ${C_BOLD}Troubleshooting:${C_RESET}
-   https://sweir1.github.io/obsidian-brain/troubleshooting/
+   https://obsidianbrain.dev/troubleshooting/
 
 EOF

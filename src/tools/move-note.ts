@@ -5,7 +5,7 @@ import { registerTool } from './register.js';
 import { runBackgroundReindex } from './background-reindex.js';
 import type { ServerContext } from '../context.js';
 import type { DatabaseHandle } from '../store/db.js';
-import { resolveNodeName } from '../resolve/name-match.js';
+import { resolveUniqueNote } from '../resolve/name-match.js';
 import { moveNote, normalizeDestination } from '../vault/mover.js';
 import { rewriteLinksAcrossVault } from '../vault/link-rewrite.js';
 import { resolveVaultPath } from '../vault/paths.js';
@@ -40,14 +40,14 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
     'move_note',
     "Rename or move a note. Every link to it is rewritten in place immediately, the way Obsidian does it: wiki-links ([[old]], [[old|alias]], ![[old]] embeds, [[old#heading]]/[[old^block]]), markdown links ([text](folder/old.md), relative or %20-encoded), links in frontmatter properties, and file cards and links in .canvas files. If the note's frontmatter has a `title:` field matching the old basename, it's updated to the new basename (custom titles and missing titles are left alone). The destination must be inside the vault and must not already exist. Response includes `linksRewritten: { files, occurrences }`.",
     {
-      source: z.string().describe('Current path or fuzzy match of the note to move.'),
+      source: z.string().describe('Note to move. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on.'),
       destination: z.string().min(1).describe('New vault-relative path (including `.md`). `.md` is appended automatically if omitted.'),
       dryRun: z.boolean().optional().describe('If true, report what would be rewritten without mutating any files.'),
     },
     async (args) => {
       const { source, destination, dryRun } = args;
 
-      const fileRelPath = resolveToSinglePath(source, ctx);
+      const fileRelPath = resolveUniqueNote(source, ctx.db, { allowFuzzy: false }).nodeId;
 
       if (dryRun === true) {
         // Compute what would happen without mutating anything.
@@ -133,6 +133,7 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
         stubsPruned,
       };
     },
+    { annotations: { title: 'Move or rename note', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } },
   );
 }
 
@@ -162,25 +163,3 @@ export async function rewriteInboundLinks(
   };
 }
 
-function resolveToSinglePath(name: string, ctx: ServerContext): string {
-  const matches = resolveNodeName(name, ctx.db);
-  if (matches.length === 0) {
-    throw new Error(`No note found matching "${name}"`);
-  }
-  const first = matches[0]!;
-  const ambiguous =
-    matches.length > 1 &&
-    (first.matchType === 'substring' ||
-      first.matchType === 'case-insensitive' ||
-      first.matchType === 'alias');
-  if (ambiguous) {
-    const candidates = matches
-      .slice(0, 10)
-      .map((m) => `- ${m.title} (${m.nodeId})`)
-      .join('\n');
-    throw new Error(
-      `Multiple notes match "${name}". Please be more specific. Candidates:\n${candidates}`,
-    );
-  }
-  return first.nodeId;
-}

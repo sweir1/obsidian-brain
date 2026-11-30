@@ -1,17 +1,31 @@
 import { z } from 'zod';
+import { repairStatus } from '../pipeline/repair.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 import { getMetadata } from '../store/metadata.js';
 import { languageMismatchWarning, type ToolWarning } from '../embeddings/vault-language.js';
 
 const NoArgs = z.object({}).strict();
 
+/**
+ * Call an embedder getter that may throw before `init()` has finished (remote
+ * embedders don't know their dimension until the first successful call) —
+ * index_status has to answer exactly then, so a throw becomes `null`.
+ */
+function safely<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
+
 export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): void {
   registerTool(
     server,
     'index_status',
-    'Report the current state of the vault index: embedder model + dim, count of notes / chunks indexed, chunks skipped during the last reindex (if any), advertised vs discovered max tokens, last reindex reasons, whether a reindex is currently in flight, and the last init error. When there is something the user should act on (e.g. the notes look non-English but the model is English-only) a `warnings` array of `{ code, message }` is included. Read-only — does not mutate anything.',
+    'Report the current state of the vault index: embedder model + dim, count of notes / chunks indexed, chunks skipped during the last reindex (if any), advertised vs discovered max tokens, last reindex reasons, whether a reindex is currently in flight, and the last init error. When there is something the user should act on (e.g. the notes look non-English but the model is English-only) a `warnings` array of `{ code, message }` is included. `indexRepair` shows the one-time repair of indexes built by older versions (done, and how many notes are still waiting to be re-chunked). Read-only — does not mutate anything.',
     NoArgs.shape,
     async () => {
       const db = ctx.db;
@@ -41,14 +55,15 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
         if (!/no such table/i.test(String(err))) throw err;
       }
 
-      // NOTE: embedder_capability + failed_chunks tables are added by the
-      // V1.7.0-AdaptiveCapacity agent in a separate worktree. This agent works
-      // from v1.6.21 HEAD which doesn't have them yet. Defensive pattern:
-      // try-catch the SELECTs so the tool returns gracefully even if the
-      // schema hasn't caught up. When both agents merge to dev the catch
-      // becomes dead code (tables exist); intentional belt-and-braces for
-      // the cherry-pick interleaving.
+      // `embedder_capability` and `failed_chunks` (schema v6+) are created by
+      // `openDb`, so on any database the server opens they exist. The
+      // try/catch is a deliberate last line of defence: index_status is the
+      // tool people call when something is broken, so a missing table (a
+      // hand-edited or half-migrated kg.db) degrades to empty/null fields
+      // instead of failing the whole report. Only "no such table" is
+      // tolerated; any other SQL error still surfaces.
       let failedChunks: Array<{ note: string; reason: string; at: number }> = [];
+      let failedChunksTotal = 0;
       let discoveredMaxTokens: number | null = null;
       let advertisedMaxTokens: number | null = null;
       try {
@@ -56,6 +71,7 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
           'SELECT note_id AS note, reason, failed_at AS at FROM failed_chunks ORDER BY failed_at DESC LIMIT 50'
         ).all() as Array<{ note: string; reason: string; at: number }>;
         failedChunks = rows;
+        failedChunksTotal = (db.prepare('SELECT COUNT(*) AS n FROM failed_chunks').get() as { n: number }).n;
       } catch (err) {
         // Narrow to 'no such table' so schema-missing is tolerated but real SQL
         // failures bubble up. When the failed_chunks table doesn't exist yet
@@ -65,7 +81,7 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
       try {
         const cap = db.prepare(
           'SELECT advertised_max_tokens AS adv, discovered_max_tokens AS disc FROM embedder_capability WHERE embedder_id = ?'
-        ).get(ctx.embedder.modelIdentifier()) as { adv: number | null; disc: number | null } | undefined;
+        ).get(safely(() => ctx.embedder.modelIdentifier())) as { adv: number | null; disc: number | null } | undefined;
         if (cap) {
           advertisedMaxTokens = cap.adv;
           discoveredMaxTokens = cap.disc;
@@ -90,26 +106,43 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
         (notesNoEmbeddableContent > 0 ? `; ${notesNoEmbeddableContent} have no embeddable content (empty / frontmatter-only)` : '') +
         (notesMissingEmbeddings > 0 ? `; ${notesMissingEmbeddings} failed to embed` : '');
 
-      const embeddingModel = getMetadata(db, 'embedding_model') ?? ctx.embedder.modelIdentifier();
+      const embeddingModel = getMetadata(db, 'embedding_model') ?? safely(() => ctx.embedder.modelIdentifier());
       // Advisory only — omitted entirely when empty so the response shape is
       // unchanged for the common case.
       const warnings: ToolWarning[] = [];
-      const mismatch = languageMismatchWarning(db, embeddingModel);
+      const mismatch = embeddingModel !== null ? languageMismatchWarning(db, embeddingModel) : null;
       if (mismatch) warnings.push(mismatch);
+
+      const storedDim = getMetadata(db, 'embedding_dim');
+      const liveDim = storedDim === undefined ? safely(() => ctx.embedder.dimensions()) : null;
+      const embeddingDim = storedDim !== undefined ? Number(storedDim) : (liveDim || null);
+
+      // Provenance of the active prefixes, from the metadata the resolver
+      // pushed onto the embedder (null until init has resolved it). The
+      // resolver's object also carries `overrideApplied`; an override is the
+      // only way prefixSource becomes 'override', so fall back to that.
+      const meta = safely(() => ctx.embedder.getMetadata?.() ?? null);
+      const prefixSource = meta?.prefixSource ?? null;
+      const runtimeOverride = (meta as { overrideApplied?: unknown } | null)?.overrideApplied;
+      const overrideApplied = meta
+        ? (typeof runtimeOverride === 'boolean' ? runtimeOverride : prefixSource === 'override')
+        : null;
 
       return {
         embeddingModel,
-        embeddingDim: Number(getMetadata(db, 'embedding_dim') ?? ctx.embedder.dimensions()),
-        provider: getMetadata(db, 'embedder_provider') ?? ctx.embedder.providerName(),
+        embeddingDim,
+        provider: getMetadata(db, 'embedder_provider') ?? safely(() => ctx.embedder.providerName()),
+        prefixSource,
+        overrideApplied,
         notesTotal,
         notesWithEmbeddings,
         notesNoEmbeddableContent,
         notesMissingEmbeddings,
         summary,
         chunksTotal,
-        chunksSkippedInLastRun: failedChunks.length,
+        chunksSkippedInLastRun: failedChunksTotal,
         failedChunks: failedChunks.slice(0, 10),  // first 10 for the response
-        failedChunksTotal: failedChunks.length,
+        failedChunksTotal,
         advertisedMaxTokens,
         discoveredMaxTokens,
         lastReindexReasons,
@@ -118,8 +151,20 @@ export function registerIndexStatusTool(server: McpServer, ctx: ServerContext): 
         initError: ctx.initError instanceof Error
           ? `${ctx.initError.name}: ${ctx.initError.message}`
           : (ctx.initError !== undefined ? String(ctx.initError) : null),
+        indexRepair: (() => {
+          // The one-time repair of indexes built by older versions: whether
+          // it has run, and how many notes it flagged are still waiting to
+          // be re-chunked (0 once it's finished).
+          try {
+            const r = repairStatus(db);
+            return { done: r.done, notesPending: r.pendingNotes, backup: r.backup };
+          } catch {
+            return null;
+          }
+        })(),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
     },
+    { annotations: { title: 'Index status', ...READ_ONLY_TOOL } },
   );
 }

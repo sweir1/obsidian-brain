@@ -3,6 +3,12 @@ export interface ParsedNode {
   title: string;        // from frontmatter or filename
   content: string;      // full markdown
   frontmatter: Record<string, unknown>;
+  /**
+   * The file line (1-based) where `content` starts — after the frontmatter
+   * block, so chunk line numbers can be reported as real file lines. Unset
+   * means 1.
+   */
+  bodyStartLine?: number;
 }
 
 export interface ParsedEdge {

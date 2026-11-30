@@ -1,5 +1,5 @@
 site_name: obsidian-brain
-site_url: https://sweir1.github.io/obsidian-brain/
+site_url: https://obsidianbrain.dev/
 site_description: >-
   A local MCP server that gives Claude and other MCP clients semantic search,
   a live knowledge graph, and vault editing over an Obsidian vault. Stdio-only,
@@ -15,8 +15,7 @@ repo_name: sweir1/obsidian-brain
 repo_url: https://github.com/sweir1/obsidian-brain
 edit_uri: edit/main/docs/
 
-copyright: >-
-  Built by <a href="https://github.com/sweir1">sweir1</a> · Apache 2.0 licensed.
+copyright: "Independent open-source project. Not affiliated with or endorsed by Obsidian."
 
 # Promote MkDocs' quiet INFO-level link warnings to WARN so `mkdocs build
 # --strict` actually fails on broken anchors and missing targets. Without
@@ -37,22 +36,22 @@ theme:
   name: material
   custom_dir: overrides
   logo: assets/logo.svg
-  favicon: assets/logo.svg
+  favicon: assets/favicon.svg
   icon:
     repo: fontawesome/brands/github
     edit: material/pencil-outline
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: blue
-      accent: blue
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: blue
-      accent: blue
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to light mode
@@ -153,7 +152,6 @@ nav:
 
   - Help:
       - Troubleshooting: troubleshooting.md
-      - Migrating from aaronsb plugin: migration-aaronsb.md
       - Scheduled indexing — macOS (advanced): launchd.md
       - Scheduled indexing — Linux (advanced): systemd.md
       - Jan integration: jan.md

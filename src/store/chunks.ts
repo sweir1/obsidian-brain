@@ -1,4 +1,5 @@
 import type { DatabaseHandle } from './db.js';
+import { vectorFromBlob } from '../embeddings/vector.js';
 import type { Chunk } from '../embeddings/chunker.js';
 import { chunkId } from '../embeddings/chunker.js';
 
@@ -60,6 +61,22 @@ export function upsertChunkRow(
 /**
  * Write `vector` into chunks_vec at `rowid`, replacing any existing row.
  */
+/** Record a chunk's line range when only its position in the file changed. */
+export function updateChunkLines(db: DatabaseHandle, id: string, startLine: number, endLine: number): void {
+  db.prepare('UPDATE chunks SET start_line = ?, end_line = ? WHERE id = ? AND (start_line IS NOT ? OR end_line IS NOT ?)').run(
+    startLine,
+    endLine,
+    id,
+    startLine,
+    endLine,
+  );
+}
+
+/** Remove a chunk's vector (the row's text changed and no new vector was made). */
+export function deleteChunkVector(db: DatabaseHandle, rowid: number): void {
+  db.prepare('DELETE FROM chunks_vec WHERE rowid = ?').run(BigInt(rowid));
+}
+
 export function upsertChunkVector(
   db: DatabaseHandle,
   rowid: number,
@@ -70,6 +87,26 @@ export function upsertChunkVector(
     BigInt(rowid),
     Buffer.from(vector.buffer),
   );
+}
+
+/** The stored vector for the chunk with this rowid, or null if it has none. */
+export function getChunkVector(db: DatabaseHandle, rowid: number): Float32Array | null {
+  const row = db.prepare('SELECT embedding FROM chunks_vec WHERE rowid = ?').get(BigInt(rowid)) as
+    | { embedding: Uint8Array }
+    | undefined;
+  return row ? vectorFromBlob(row.embedding) : null;
+}
+
+/** Every stored chunk of a note: rowid, id, content hash and content length. */
+export function getChunksForNode(
+  db: DatabaseHandle,
+  nodeId: string,
+): Array<{ rowid: number; id: string; contentHash: string; length: number }> {
+  return (
+    db
+      .prepare('SELECT rowid, id, content_hash, length(content) AS len FROM chunks WHERE node_id = ? ORDER BY chunk_index')
+      .all(nodeId) as Array<{ rowid: number; id: string; content_hash: string; len: number }>
+  ).map((r) => ({ rowid: r.rowid, id: r.id, contentHash: r.content_hash, length: r.len }));
 }
 
 /** Whether a vector is stored for the chunk with this rowid. */
@@ -140,9 +177,8 @@ export function deleteChunks(db: DatabaseHandle, ids: string[]): void {
   const rows = db
     .prepare(`SELECT rowid FROM chunks WHERE id IN (${placeholders})`)
     .all(...ids) as Array<{ rowid: number }>;
-  for (const r of rows) {
-    db.prepare('DELETE FROM chunks_vec WHERE rowid = ?').run(BigInt(r.rowid));
-  }
+  const deleteVector = db.prepare('DELETE FROM chunks_vec WHERE rowid = ?');
+  for (const r of rows) deleteVector.run(BigInt(r.rowid));
   db.prepare(`DELETE FROM chunks WHERE id IN (${placeholders})`).run(...ids);
 }
 
@@ -155,9 +191,8 @@ export function deleteChunksForNode(db: DatabaseHandle, nodeId: string): void {
   const rows = db
     .prepare('SELECT rowid FROM chunks WHERE node_id = ?')
     .all(nodeId) as Array<{ rowid: number }>;
-  for (const r of rows) {
-    db.prepare('DELETE FROM chunks_vec WHERE rowid = ?').run(BigInt(r.rowid));
-  }
+  const deleteVector = db.prepare('DELETE FROM chunks_vec WHERE rowid = ?');
+  for (const r of rows) deleteVector.run(BigInt(r.rowid));
   db.prepare('DELETE FROM chunks WHERE node_id = ?').run(nodeId);
 }
 

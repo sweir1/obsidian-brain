@@ -9,8 +9,8 @@ export function registerListCommand(parent: Command): void {
   // -------------------------------------------------------------------------
   // models list [--all] [--filter <substr>]
   //
-  // Default: 6 hardcoded presets (the curated user-friendly defaults).
-  // --all: surface every entry in the bundled seed (348 models from MTEB's
+  // Default: the curated presets (EMBEDDING_PRESETS).
+  // --all: surface every entry in the bundled seed (models from MTEB's
   //        Python registry as of mteb 2.12.30) — useful for BYOM users
   //        wanting to know which ids get instant first-boot vs which
   //        will trigger a live HF fetch on first use.
@@ -21,11 +21,11 @@ export function registerListCommand(parent: Command): void {
   parent
     .command('list')
     .description(
-      'List embedding models. By default shows the 6 hardcoded presets; ' +
-      'pass --all to surface every entry in the bundled MTEB-derived seed ' +
-      '(~348 models). --filter narrows by substring on model id.',
+      'List embedding models. By default shows the built-in presets; ' +
+      'pass --all to surface every entry in the bundled MTEB-derived seed. ' +
+      '--filter narrows by substring on model id.',
     )
-    .option('--all', 'Include every model in the bundled seed, not just the 6 presets', false)
+    .option('--all', 'Include every model in the bundled seed, not just the presets', false)
     .option('--filter <substr>', 'Case-insensitive substring filter on model id')
     .action((opts: { all: boolean; filter?: string }) => {
       const isTTY = process.stdout.isTTY;
@@ -40,7 +40,7 @@ export function registerListCommand(parent: Command): void {
         presetByModel.set(p.model, { preset: name, provider: p.provider });
       }
 
-      // Collect rows. Always include all 6 presets first (even if a
+      // Collect rows. Always include every preset first (even if a
       // preset's model is NOT in the seed — surface them so the user
       // sees the curated set unconditionally). When --all, also include
       // every other seed entry alphabetically.

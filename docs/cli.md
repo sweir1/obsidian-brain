@@ -44,9 +44,27 @@ Scan the vault and update the knowledge-graph index incrementally. Reads `VAULT_
 |---|---|
 | `-r, --resolution <n>` | Louvain resolution. Passing this forces a community-cache refresh even if no files changed |
 | `--drop` | Drop all embeddings + sync state before indexing. Mostly an escape hatch — the bootstrap auto-detects `EMBEDDING_MODEL` / `EMBEDDING_PROVIDER` changes and wipes embedding state on its own |
+| `--check-repairs` | Report what the one-time index repair would change — notes to re-chunk (cut-off, skipped or oversized chunks, or a dropped closing paragraph), vectors to normalise — and roughly how many embeddings that needs. Repairs and re-indexes nothing. Run it with the same model settings as your MCP client — it refuses if they differ from the index's |
+| `--run-repairs` | Run the index repair again even if it already ran, then index |
 
 ```bash
 obsidian-brain index
+obsidian-brain index --check-repairs
+```
+
+The index repair runs once by itself — in the background on the server's first start after an upgrade, or at the start of `obsidian-brain index`. It only changes the index, never your notes; it backs the index up first, and re-embeds only the new pieces of notes it re-chunks. See [After upgrading, some notes are re-embedded](troubleshooting.md#after-upgrading-some-notes-are-re-embedded-index-repair). `--check-repairs` prints JSON like:
+
+```json
+{
+  "normalizeVectors": false,
+  "noteVectorsToRebuild": 1840,
+  "lineNumbersToCorrect": 1525,
+  "notesToReparse": 37,
+  "reasons": { "cutOffChunks": 52, "skippedTooLong": 0, "longContextChunks": 0, "droppedShortPieces": 4 },
+  "chunksInFlaggedNotes": 214,
+  "estimatedEmbeddings": 108,
+  "alreadyDone": false
+}
 ```
 
 ### `obsidian-brain watch [options]`
@@ -60,7 +78,7 @@ Long-running process: keep the index live by reindexing on vault changes. Useful
 
 ### `obsidian-brain search [options] <query>`
 
-Run a single search against the indexed vault and print results to stdout as JSON. Supports the same three modes the MCP `search_notes` tool exposes.
+Run a single search against the indexed vault and print results to stdout as JSON. Supports the same three modes the MCP `search` tool exposes.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -134,7 +152,7 @@ Models in the seed but not aliased to a preset have `"preset": null`.
 
 ### `models recommend`
 
-Language heuristic you run on demand. It is not applied automatically at startup: with no `EMBEDDING_PRESET` / `EMBEDDING_MODEL` set the server always uses the `english` preset, so set `EMBEDDING_PRESET` to whatever this recommends. Reads `VAULT_PATH` and samples up to 300 notes (evenly spread, respecting `.obsidianbrainignore` / `OBSIDIAN_BRAIN_IGNORE`), ignoring frontmatter, code, links and URLs. A note counts as non-English if at least 20% of its letters are in a non-Latin script (CJK, Hangul, Cyrillic, Greek, Arabic, …), or if it is Latin-script prose whose common function words are mostly not English (Croatian, French, German, Spanish, …). Very short notes are left out of the count. If at least 20% of the remaining notes are non-English → recommends `multilingual` (or `multilingual-ollama` when Ollama is running with qwen3-embedding or bge-m3 already pulled). Otherwise → `english`. Skipped entirely if `EMBEDDING_MODEL` / `EMBEDDING_PRESET` is already set, or if the DB has a stored model from a prior boot.
+Language heuristic you run on demand. It is not applied automatically at startup: with no `EMBEDDING_PRESET` / `EMBEDDING_MODEL` set the server always uses the `english` preset, so set `EMBEDDING_PRESET` to whatever this recommends. Reads the vault from `VAULT_PATH` (or `KG_VAULT_PATH`) and samples up to 300 notes (evenly spread, respecting `.obsidianbrainignore` / `OBSIDIAN_BRAIN_IGNORE`), ignoring frontmatter, code, links and URLs. A note counts as non-English if at least 20% of its letters are in a non-Latin script (CJK, Hangul, Cyrillic, Greek, Arabic, …), or if it is Latin-script prose whose common function words are mostly not English (Croatian, French, German, Spanish, …). Very short notes are left out of the count. If at least 20% of the remaining notes are non-English → recommends `multilingual-ollama` when Ollama is running with qwen3-embedding or bge-m3 already pulled, otherwise `multilingual-quality` (a ~280 MB download, bigger than `multilingual`'s ~135 MB but better at retrieval). Otherwise → `english`. Skipped entirely if `EMBEDDING_MODEL` / `EMBEDDING_PRESET` is already set.
 
 ```bash
 VAULT_PATH=/path/to/vault obsidian-brain models recommend
@@ -142,13 +160,13 @@ VAULT_PATH=/path/to/vault obsidian-brain models recommend
 
 ### `models prefetch [preset]`
 
-Pre-download a preset's model into the HuggingFace cache so the first `index` / `server` run doesn't pay the download cost mid-flight. Defaults to the `english` preset.
+Pre-download a preset's model into the transformers.js model cache so the first `index` / `server` run doesn't pay the download cost mid-flight. Defaults to the `english` preset; the old names `fastest` and `balanced` still work.
 
 ```bash
 obsidian-brain models prefetch english-fast
 ```
 
-Currently only takes preset names. For arbitrary HF ids, use `models check <id> --load`.
+Only takes preset names. For arbitrary HF ids, use `models check <id> --load`. The Ollama and OpenAI-compatible presets (`multilingual-ollama`, `multilingual-openai`) have nothing to download here — the command exits with what to run instead (e.g. `ollama pull qwen3-embedding:0.6b`).
 
 ### `models check <id> [--timeout <ms>] [--load]`
 
@@ -273,7 +291,7 @@ Every embedding-model query flows through this chain (Layer 3 in the architectur
 2. **Seed** — `data/seed-models.json`, with two possible sources:
     - `~/.config/obsidian-brain/seed-models.json` if present and newer than the bundled copy (fetched via `models fetch-seed` — pulls from the `main` branch on GitHub). Survives `npm update`; once an update bundles a newer seed, the bundled one wins.
     - Bundled npm-tarball copy as fallback (regenerated at every release via `scripts/build-seed.py` from MTEB's Python registry; several hundred entries).
-3. **HF live fetch** — `getEmbeddingMetadata` in `src/embeddings/hf-metadata.ts`. Five HF config endpoints in parallel, plus optional Tier 2 (upstream `base_model`) and Tier 3 (README fingerprinting) for prompt resolution.
+3. **HF live fetch** — `getEmbeddingMetadata` in `src/embeddings/hf-metadata/`. Five HF config endpoints in parallel, plus optional Tier 2 (upstream `base_model`) and Tier 3 (README fingerprinting) for prompt resolution.
 4. **Embedder probe** — when HF is unreachable but the embedder is loaded, use `embedder.dimensions()` from the loaded ONNX. Assumes 512 max-tokens, symmetric, no prompts.
 5. **Safe defaults** — last resort. 512 max-tokens, no prompts. Boot continues; warning to stderr.
 

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from 'fs';
-import { dirname, basename } from 'path';
+import { dirname } from 'path';
 import matter from 'gray-matter';
 import type { DatabaseHandle } from '../store/db.js';
 import { upsertNode } from '../store/nodes.js';
@@ -7,6 +7,7 @@ import { insertEdge } from '../store/edges.js';
 import { debugLog } from '../util/debug-log.js';
 import { getVaultIgnore } from './ignore.js';
 import { buildNote } from './frontmatter.js';
+import { noteTitle } from './parser.js';
 import { joinVaultRel, resolveVaultPath } from './paths.js';
 
 debugLog('module-load: src/vault/writer.ts');
@@ -115,7 +116,7 @@ export class VaultWriter {
       content = raw;
     }
 
-    const title = (fm.title as string) ?? basename(relPath, '.md');
+    const title = noteTitle(fm, relPath);
 
     upsertNode(this.db, {
       id: relPath,

@@ -9,11 +9,11 @@ obsidian-brain is a **local, stdio-only** MCP server. No API key. No hosted endp
 
 Replace `/absolute/path/to/your/vault` everywhere with the real path to your vault.
 
-On first boot the server auto-indexes the vault and downloads the default embedding model (~34 MB) — initial `tools/list` may block for 30–60 s, subsequent starts are instant.
+On first boot the server downloads the default embedding model (~34 MB) and indexes the vault in the background. The tools appear in the client straight away; until the model is ready, semantic search returns a `preparing` status, and full-text search finds notes once they're indexed. Subsequent starts are instant.
 
-> **Embedding preset knob.** Any config below accepts `EMBEDDING_PRESET` in its `env` block as an optional upgrade. Valid values: `english` (default), `english-fast`, `english-quality`, `multilingual`, `multilingual-quality`, `multilingual-ollama`. Example: add `"EMBEDDING_PRESET": "multilingual"` alongside `VAULT_PATH` to switch to a multilingual model. See [Models](models.md) for the full preset table, MTEB ranking, and BYOM recipes.
+> **Embedding preset knob.** Any config below accepts `EMBEDDING_PRESET` in its `env` block as an optional upgrade. Valid values: <!-- GENERATED:preset-list -->`english`, `english-fast`, `english-quality`, `multilingual`, `multilingual-quality`, `multilingual-ollama`, `multilingual-openai`<!-- /GENERATED:preset-list --> (default `english`). Example: add `"EMBEDDING_PRESET": "multilingual-quality"` alongside `VAULT_PATH` to switch to a multilingual model. See [Models](models.md) for the full preset table, MTEB ranking, and BYOM recipes.
 
-> **Auto-update.** Every snippet below uses `obsidian-brain@latest` — the `@latest` tag forces npx to re-resolve the newest published version on every launch so future releases auto-propagate after a client restart. Drop `@latest` (or pin to e.g. `obsidian-brain@1.6.0`) if you'd rather cache a known-good version and update on your own schedule.
+> **Auto-update.** Every snippet below uses `obsidian-brain@latest` — the `@latest` tag forces npx to re-resolve the newest published version on every launch so future releases auto-propagate after a client restart. Pin an exact version instead (for example `obsidian-brain@1.8.5`) if you'd rather update on your own schedule.
 
 No system-level prerequisites beyond Node 22.12+. `npm install` bundles every native binding — `better-sqlite3` (with its own statically-linked SQLite build), the `sqlite-vec` extension, and the ONNX runtime for local embeddings — as prebuilt binaries for macOS, Linux, and Windows. You don't need `brew install sqlite`, Xcode Command Line Tools, or Python unless you land in the rare case where no prebuilt matches your Node version (see [Troubleshooting → ERR_DLOPEN_FAILED](troubleshooting.md#err_dlopen_failed-node_module_version-mismatch)).
 
@@ -48,7 +48,7 @@ No system-level prerequisites beyond Node 22.12+. `npm install` bundles every na
       -- npx -y obsidian-brain@latest server
     ```
 
-    All flags (`--scope`, `--transport`, `-e`) come before the server name. `--` separates the name from the launch command. To raise the startup timeout for the first-boot auto-index, prefix the `claude` CLI with `MCP_TIMEOUT=60000`. [Claude Code MCP docs](https://code.claude.com/docs/en/mcp).
+    All flags (`--scope`, `--transport`, `-e`) come before the server name. `--` separates the name from the launch command. The first launch waits for `npx` to download and install the package; if Claude Code gives up before that finishes, start it with a longer startup timeout: `MCP_TIMEOUT=60000 claude`. [Claude Code MCP docs](https://code.claude.com/docs/en/mcp).
 
 ??? info "Cursor"
 
@@ -232,7 +232,7 @@ No system-level prerequisites beyond Node 22.12+. `npm install` bundles every na
     codex mcp add obsidian-brain --env VAULT_PATH="$HOME/path/to/your/vault" -- npx -y obsidian-brain@latest server
     ```
 
-    Then bump the startup timeout in `~/.codex/config.toml` — the default 10 s is too short for first-boot auto-indexing:
+    Then bump the startup timeout in `~/.codex/config.toml` — the default 10 s can be too short for the first launch, while `npx` downloads and installs the package:
 
     ```toml
     [mcp_servers.obsidian-brain]

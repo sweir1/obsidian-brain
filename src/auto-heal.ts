@@ -22,7 +22,7 @@
  * is "the native module loaded fine, no heal needed", which is the absence
  * of any call into here.
  */
-import { existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
@@ -152,7 +152,7 @@ function doAutoHeal(underlyingErr: string, module: NativeModule): never {
         `Clear the retry marker to try auto-heal again after fixing the\n` +
         `underlying issue: rm ${markerPath}\n` +
         `\n` +
-        `See https://sweir1.github.io/obsidian-brain/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
+        `See https://obsidianbrain.dev/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
         `\n` +
         `Underlying error: ${underlyingErr}`,
     );
@@ -219,6 +219,16 @@ function doAutoHeal(underlyingErr: string, module: NativeModule): never {
     throw new Error(
       buildAbiMismatchMessage(underlyingErr, module, { autoHeal: false, logPath: null }),
     );
+  } finally {
+    // The child got its own copy of the descriptor at spawn time; the
+    // parent's copy is no longer needed whether or not spawn succeeded.
+    if (logFd !== null) {
+      try {
+        closeSync(logFd);
+      } catch {
+        /* best-effort */
+      }
+    }
   }
 }
 
@@ -249,7 +259,7 @@ function buildAbiMismatchMessage(
       `If the error persists after restart:\n` +
       `  rm -rf ~/.npm/_npx\n` +
       `\n` +
-      `See https://sweir1.github.io/obsidian-brain/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
+      `See https://obsidianbrain.dev/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
       `\n` +
       `Underlying error: ${underlyingErr}`
     );
@@ -259,7 +269,7 @@ function buildAbiMismatchMessage(
     `${header}\n\n${cause}\n\n` +
     `Fix: rm -rf ~/.npm/_npx   (then restart your MCP client)\n` +
     `\n` +
-    `See https://sweir1.github.io/obsidian-brain/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
+    `See https://obsidianbrain.dev/troubleshooting/#err_dlopen_failed-node_module_version-mismatch\n` +
     `\n` +
     `Underlying error: ${underlyingErr}`
   );

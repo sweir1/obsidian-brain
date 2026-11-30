@@ -81,6 +81,10 @@ interface Extractor {
     tolist(): number[][];
   }>;
   dispose(): Promise<void>;
+  tokenizer?: {
+    encode(text: string, options?: { add_special_tokens?: boolean }): number[];
+    model_max_length?: number;
+  };
 }
 
 /**
@@ -229,11 +233,15 @@ export class TransformersEmbedder implements EmbedderInterface {
     return 'transformers.js';
   }
 
-  async embed(text: string, taskType: 'document' | 'query' = 'document'): Promise<Float32Array> {
-    if (!this.extractor) throw new Error('Embedder not initialized. Call init() first.');
-    const extractor = this.extractor;
-    // v1.7.5: prefix comes from resolved metadata (cache → seed → HF), not
-    // a hardcoded family-pattern table. If setMetadata() wasn't called we
+  /**
+   * The exact string the model reads for `text`: the input capped (see
+   * `embedInputCharCap`), then the query/document prefix from the resolved
+   * metadata applied. Shared by `embed()` and `countTokens()` so token
+   * counts always describe what is really embedded.
+   */
+  private buildModelInput(text: string, taskType: 'document' | 'query'): string {
+    // Prefix comes from resolved metadata (cache → seed → HF), not a
+    // hardcoded family-pattern table. If setMetadata() wasn't called we
     // fall through to '' (treat as symmetric — degraded but doesn't crash).
     const prefix = this._metadata
       ? (taskType === 'query' ? this._metadata.queryPrefix : this._metadata.documentPrefix)
@@ -245,6 +253,63 @@ export class TransformersEmbedder implements EmbedderInterface {
     // `replaceAll` is required for multi-`{text}` templates.
     // Cap BEFORE prefix substitution so multi-`{text}` templates can't
     // multiply an oversized input.
+    const input = capEmbedInput(text, embedInputCharCap(this._metadata?.maxTokens));
+    return prefix.includes('{text}') ? prefix.replaceAll('{text}', input) : prefix + input;
+  }
+
+  /**
+   * Exact token count of what `embed()` sends for `text`, including the
+   * prefix and the model's special tokens ([CLS]/[SEP], <s>/</s>). Pure,
+   * synchronous tokenizer work (~0.2 ms for a ~1,200-char chunk); null if the
+   * tokenizer isn't loaded or fails, so callers fall back to estimates.
+   */
+  countTokens(text: string, taskType: 'document' | 'query' = 'document'): number | null {
+    const tok = this.extractor?.tokenizer;
+    if (!tok || typeof tok.encode !== 'function') return null;
+    try {
+      return tok.encode(this.buildModelInput(text, taskType), { add_special_tokens: true }).length;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Shorten `text` so the model input — prefix and special tokens included —
+   * fits the token limit. Over the limit, transformers.js truncates and drops
+   * the closing special token ([SEP] / </s>), which degrades the embedding
+   * badly. Document chunks are already sized to fit (the indexer's fit pass),
+   * so this only fires for long search queries or anything else that skipped
+   * it; it keeps the start of the text, which is what truncation kept anyway.
+   */
+  private fitTokenLimit(text: string, taskType: 'document' | 'query'): string {
+    const limit = this.tokenLimit();
+    if (limit === null) return text;
+    const count = (t: string) => this.countTokens(t, taskType);
+    const full = count(text);
+    if (full === null || full <= limit) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const n = count(text.slice(0, mid));
+      if (n !== null && n <= limit) lo = mid;
+      else hi = mid - 1;
+    }
+    if (lo > 0 && /[\uD800-\uDBFF]/.test(text[lo - 1])) lo--;
+    debugLog(`embed input over the model's ${limit}-token limit (${full} tokens) — shortened to ${lo} chars so the model keeps its end token`);
+    return text.slice(0, lo);
+  }
+
+  /** The tokenizer's input limit (e.g. 512), or null when unknown. */
+  tokenLimit(): number | null {
+    const raw = this.extractor?.tokenizer?.model_max_length;
+    // Some tokenizers use INT32_MAX-style sentinels for "no limit".
+    return typeof raw === 'number' && raw > 0 && raw <= 1_000_000 ? raw : null;
+  }
+
+  async embed(text: string, taskType: 'document' | 'query' = 'document'): Promise<Float32Array> {
+    if (!this.extractor) throw new Error('Embedder not initialized. Call init() first.');
+    const extractor = this.extractor;
     const cap = embedInputCharCap(this._metadata?.maxTokens);
     if (text.length > cap) {
       logger.warn(
@@ -253,8 +318,7 @@ export class TransformersEmbedder implements EmbedderInterface {
         { model: this._model, chars: text.length, cap },
       );
     }
-    const input = capEmbedInput(text, cap);
-    const prefixedText = prefix.includes('{text}') ? prefix.replaceAll('{text}', input) : prefix + input;
+    const prefixedText = this.buildModelInput(this.fitTokenLimit(text, taskType), taskType);
     const run = this.lastRun.then(async () =>
       extractor(prefixedText, {
         pooling: 'mean',

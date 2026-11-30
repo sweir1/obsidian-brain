@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 
 const DEFAULT_DV_TIMEOUT_MS = 30_000;
@@ -44,5 +44,6 @@ export function registerDataviewQueryTool(
       const timeoutMs = args.timeoutMs ?? DEFAULT_DV_TIMEOUT_MS;
       return ctx.obsidian.dataview(args.query, args.source, timeoutMs);
     },
+    { annotations: { title: 'Dataview query', ...READ_ONLY_TOOL } },
   );
 }

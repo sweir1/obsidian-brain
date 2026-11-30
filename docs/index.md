@@ -1,4 +1,6 @@
 ---
+title: Obsidian MCP Server — Local Hybrid Search & Knowledge Graph
+description: "Local MCP server for Claude Desktop, Claude Code & Cursor: hybrid semantic + full-text search, knowledge graph, vault editing. Works without Obsidian running."
 hide:
   - navigation
   - toc
@@ -39,7 +41,7 @@ Already have Node 22.12+? Drop this into Claude Desktop's config file at `~/Libr
 
 Quit Claude (⌘Q), relaunch. First boot auto-indexes your vault and downloads a small embedding model — usually under a minute. That's it.
 
-[Config for Cursor, Claude Code, Jan, and 11 other clients →](install-clients.md){ .md-button }
+[Config for Cursor, Claude Code, Jan, and 10 more clients →](install-clients.md){ .md-button }
 [I'm not a developer — walk me through it →](install-mac-nontechnical.md){ .md-button }
 
 ---
@@ -76,13 +78,13 @@ Quit Claude (⌘Q), relaunch. First boot auto-indexes your vault and downloads a
 
     ---
 
-    Stdio-only — no network listener, no API keys, no outbound requests. Local embeddings via transformers.js. Your vault content never leaves the machine.
+    Stdio-only — no network listener, no API keys. Local embeddings via transformers.js; the only download is the embedding model, once. Your vault content never leaves the machine.
 
 -   :material-speedometer: __Fast__
 
     ---
 
-    SQLite + FTS5 + sqlite-vec. Microsecond reads, incremental indexing via filesystem watcher, debounced writes.
+    SQLite + FTS5 + sqlite-vec. Microsecond reads, incremental indexing via filesystem watcher, debounced re-indexing.
 
 -   :material-puzzle-remove-outline: __No plugin needed__
 

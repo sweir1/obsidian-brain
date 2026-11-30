@@ -15,10 +15,15 @@ import '../global-handlers.js';
 
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { realpathSync } from 'node:fs';
+import { realpathSync, writeSync as fsWriteSync } from 'node:fs';
 import { Command } from 'commander';
-import { createContext } from '../context.js';
+import { createContext, type ServerContext } from '../context.js';
+import { planRepair, runRepair, markRepairDone, removeRepairBackupIfFinished } from '../pipeline/repair.js';
 import { startServer } from '../server.js';
+import { existsSync } from 'node:fs';
+import { resolveDataConfig } from '../config.js';
+import { getMetadata } from '../store/metadata.js';
+import { resolveModelMetadata } from '../embeddings/metadata-resolver.js';
 import { debugLog } from '../util/debug-log.js';
 import { dropEmbeddingState } from '../store/db.js';
 import { startWatcher } from '../pipeline/watcher.js';
@@ -39,6 +44,37 @@ const pkg = createRequire(import.meta.url)('../../package.json') as { version: s
 debugLog(`cli: package.json read OK (version=${pkg.version})`);
 
 /**
+ * Contexts opened by one-shot commands (`index`, `search`). The program's
+ * `postAction` hook releases them once the command has written its output —
+ * embedder disposed (worker threads / ONNX session), DB closed — the same
+ * cleanup `health` does in its `finally`.
+ */
+const commandContexts: ServerContext[] = [];
+
+async function openCommandContext(): Promise<ServerContext> {
+  const ctx = await createContext();
+  commandContexts.push(ctx);
+  return ctx;
+}
+
+async function releaseContext(ctx: ServerContext): Promise<void> {
+  try {
+    await ctx.embedder.dispose();
+  } catch {
+    /* best-effort */
+  }
+  try {
+    ctx.db.close();
+  } catch {
+    /* best-effort: already closed */
+  }
+}
+
+async function releaseCommandContexts(): Promise<void> {
+  for (const ctx of commandContexts.splice(0)) await releaseContext(ctx);
+}
+
+/**
  * Build the Commander `program` with every subcommand registered. Exposed
  * (rather than only constructed inline) so test/cli/help-snapshot.test.ts
  * can import it and snapshot the help-text output of every subcommand
@@ -49,7 +85,39 @@ debugLog(`cli: package.json read OK (version=${pkg.version})`);
  * this module from a test never accidentally triggers `parseAsync`.
  */
 export function buildProgram(): Command {
-  const program = new Command();
+  /**
+ * `index --check-repairs`: report what the one-time index repair would do,
+ * without changing the index. Deliberately skips the startup reconciliation
+ * (`ensureEmbedderReady` → bootstrap): with a different model configured in
+ * this shell than the index was built with, that would wipe the index.
+ */
+async function checkRepairs(force: boolean): Promise<void> {
+  const { dbPath } = resolveDataConfig();
+  if (!existsSync(dbPath)) {
+    process.stderr.write(`obsidian-brain: no index at ${dbPath} yet — nothing to repair\n`);
+    return;
+  }
+  const ctx = await openCommandContext();
+  const storedModel = getMetadata(ctx.db, 'embedding_model');
+  if (!storedModel) {
+    process.stderr.write('obsidian-brain: the index is empty — nothing to repair\n');
+    return;
+  }
+  if (storedModel !== ctx.embedder.modelIdentifier()) {
+    process.stderr.write(
+      `obsidian-brain: the index was built with ${storedModel}, but this shell is configured for ${ctx.embedder.modelIdentifier()}. ` +
+        'Run --check-repairs with the same EMBEDDING_PRESET / EMBEDDING_MODEL / EMBEDDING_PROVIDER as your MCP client. Nothing was changed.\n',
+    );
+    process.exitCode = 1;
+    return;
+  }
+  await ctx.embedder.init();
+  ctx.embedder.setMetadata?.(await resolveModelMetadata(ctx.embedder.modelIdentifier(), { db: ctx.db, embedder: ctx.embedder }));
+  const plan = await planRepair(ctx.db, ctx.embedder, { force, vaultPath: ctx.config.vaultPath });
+  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+}
+
+const program = new Command();
   program
   .name('obsidian-brain')
   .description('Semantic search + knowledge graph + vault editing for Obsidian.')
@@ -81,16 +149,32 @@ program
     'Drop all embeddings + sync state before indexing. Mostly an escape hatch — the bootstrap auto-detects EMBEDDING_MODEL / EMBEDDING_PROVIDER changes and wipes embedding state on its own; `--drop` is for forcing a from-scratch rebuild when something else has gone wrong.',
     false,
   )
-  .action(async (opts: { resolution?: number; drop: boolean }) => {
-    const ctx = await createContext();
+  .option(
+    '--check-repairs',
+    'Report what the one-time index repair would change — notes to re-chunk (cut-off, skipped or oversized chunks, or a dropped closing paragraph), vectors to normalise — and roughly how many embeddings that needs. Repairs and re-indexes nothing; refuses if this shell is configured for a different model than the index',
+    false,
+  )
+  .option('--run-repairs', 'Run the index repair again even if it already ran, then index', false)
+  .action(async (opts: { resolution?: number; drop: boolean; checkRepairs: boolean; runRepairs: boolean }) => {
+    if (opts.checkRepairs) {
+      await checkRepairs(opts.runRepairs);
+      return;
+    }
+    const ctx = await openCommandContext();
     if (opts.drop) {
       dropEmbeddingState(ctx.db);
+      // Rebuilt from scratch by this version: nothing for the repair to fix.
+      markRepairDone(ctx.db);
       process.stderr.write(
         'obsidian-brain: dropped existing embeddings + sync state\n',
       );
     }
     await ctx.ensureEmbedderReady();
+    if (!opts.drop) {
+      await runRepair(ctx.db, ctx.embedder, { dbPath: ctx.config.dbPath, vaultPath: ctx.config.vaultPath, force: opts.runRepairs });
+    }
     const stats = await ctx.pipeline.index(ctx.config.vaultPath, opts.resolution);
+    removeRepairBackupIfFinished(ctx.db);
     process.stdout.write(`${JSON.stringify(stats, null, 2)}\n`);
   });
 
@@ -120,6 +204,7 @@ program
         shuttingDown = true;
         process.stderr.write(`obsidian-brain: shutting down (${reason}).\n`);
         await handle.close();
+        await releaseContext(ctx);
         process.exit(0);
       };
       process.on('SIGINT', () => void shutdown('SIGINT'));
@@ -144,7 +229,7 @@ program
       query: string,
       opts: { limit: number; mode: 'hybrid' | 'semantic' | 'fulltext' },
     ) => {
-      const ctx = await createContext();
+      const ctx = await openCommandContext();
       let results;
       if (opts.mode === 'fulltext') {
         results = ctx.search.fulltext(query, opts.limit);
@@ -166,6 +251,8 @@ program
 
   registerHealthCommand(program);
   registerModelsCommands(program);
+  // Release contexts opened by one-shot commands once their action finishes.
+  program.hook('postAction', releaseCommandContexts);
   return program;
 }
 
@@ -236,9 +323,8 @@ if (isMainEntry()) {
       // the bytes reach the OS pipe before process.exit(1) can race with
       // Node's async stderr buffer. Same rationale as src/server.ts and
       // src/preflight.ts.
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const writeSync = (msg: string): void => {
-        try { require('node:fs').writeSync(2, msg); }
+        try { fsWriteSync(2, msg); }
         catch { process.stderr.write(msg); }
       };
       if (err instanceof UserError) {

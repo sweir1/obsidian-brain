@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 import { KnowledgeGraph } from '../graph/builder.js';
 import {
@@ -91,5 +91,6 @@ export function registerRankNotesTool(server: McpServer, ctx: ServerContext): vo
       if (metric_ === 'bridging') return bridging();
       return { influence: influence(), bridging: bridging() };
     },
+    { annotations: { title: 'Rank notes', ...READ_ONLY_TOOL } },
   );
 }

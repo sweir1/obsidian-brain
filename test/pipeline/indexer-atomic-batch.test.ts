@@ -27,12 +27,26 @@ function count(db: DatabaseHandle, sql: string, ...args: unknown[]): number {
   return (db.prepare(sql).get(...args) as { n: number }).n;
 }
 
-/** Fails the note-level embed (the last call for a note) with a dead error. */
-class DeadOnNoteLevelEmbedder extends InstantMockEmbedder {
+/** Embeds the first chunks, then dies (connection refused) on the last section's chunk. */
+class DiesOnLastSectionEmbedder extends InstantMockEmbedder {
+  constructor(private readonly lastSection: number) {
+    super();
+  }
   override async embed(text: string): Promise<Float32Array> {
-    // Note-level text is built by buildEmbeddingText and starts with the title;
-    // chunk texts start with the heading breadcrumb. Fail only the note-level one.
-    if (text.startsWith('Doomed')) throw new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    if (text.startsWith(`Section ${this.lastSection}`)) throw new Error('connect ECONNREFUSED 127.0.0.1:11434');
+    return new Float32Array(384);
+  }
+}
+
+/** Rejects any input longer than `maxChars` as too long, like a server with a small context. */
+class SmallContextEmbedder extends InstantMockEmbedder {
+  calls = 0;
+  constructor(private readonly maxChars: number) {
+    super();
+  }
+  override async embed(text: string): Promise<Float32Array> {
+    this.calls++;
+    if (text.length > this.maxChars) throw new Error('HTTP 500 — {"error":"the input length exceeds the context length"}');
     return new Float32Array(384);
   }
 }
@@ -75,7 +89,7 @@ describe('IndexPipeline — per-note transaction', () => {
 
   it('a dead embedder mid-note writes nothing for that note', async () => {
     writeFileSync(join(vault, 'Doomed.md'), `${multiSection(3)}\n[[Other]]\n`);
-    const pipeline = new IndexPipeline(db, new DeadOnNoteLevelEmbedder());
+    const pipeline = new IndexPipeline(db, new DiesOnLastSectionEmbedder(3));
     await expect(pipeline.index(vault)).rejects.toThrow('ECONNREFUSED');
 
     // Chunk embeds succeeded before the abort, but none of the note's rows
@@ -96,7 +110,7 @@ describe('IndexPipeline — per-note transaction', () => {
     writeFileSync(path, multiSection(4, ' edited'));
     const future = new Date(Date.now() + 60_000);
     utimesSync(path, future, future);
-    await expect(new IndexPipeline(db, new DeadOnNoteLevelEmbedder()).index(vault)).rejects.toThrow(
+    await expect(new IndexPipeline(db, new DiesOnLastSectionEmbedder(4)).index(vault)).rejects.toThrow(
       'ECONNREFUSED',
     );
 
@@ -133,35 +147,88 @@ describe('IndexPipeline — batched embedding', () => {
     db2.close();
 
     expect(batchStats).toEqual(itemStats);
-    // One batch per note (chunks), plus one single embed per note (note-level).
+    // One batch per note; the note's overall vector is averaged from its
+    // chunk vectors, so there are no single embed calls at all.
     expect(batch.batchSizes).toHaveLength(2);
     expect(batch.batchSizes.reduce((a, b) => a + b, 0)).toBe(batchStats.chunksOk);
-    expect(batch.singleCalls).toBe(2);
+    expect(batch.singleCalls).toBe(0);
     expect(count(db, 'SELECT COUNT(*) AS n FROM chunks_vec')).toBe(batchStats.chunksOk);
   });
 
-  it('a bad chunk in a batch only skips itself', async () => {
+  it('a chunk that always fails (not for length) only skips itself', async () => {
     const body = [
       `# One\n\n${FILLER}\n`,
-      `# Two POISON\n\n${FILLER}\n`,
+      `# Two BROKEN\n\n${FILLER}\n`,
       `# Three\n\n${FILLER}\n`,
     ].join('\n');
     writeFileSync(join(vault, 'n.md'), body);
 
-    const embedder = new BatchMockEmbedder('POISON');
-    const stats = await new IndexPipeline(db, embedder).index(vault);
+    class BrokenChunkEmbedder extends BatchMockEmbedder {
+      override async embed(text: string): Promise<Float32Array> {
+        if (text.includes('BROKEN')) throw new Error('HTTP 500: model crashed');
+        return super.embed(text);
+      }
+      override async embedBatch(texts: string[]): Promise<Float32Array[]> {
+        if (texts.some((t) => t.includes('BROKEN'))) throw new Error('HTTP 500: model crashed');
+        return super.embedBatch(texts);
+      }
+    }
+    const stats = await new IndexPipeline(db, new BrokenChunkEmbedder()).index(vault);
 
     expect(stats.chunksSkipped).toBe(1);
     expect(stats.chunksOk).toBe(2);
     expect(stats.nodesIndexed).toBe(1);
     const failed = db
-      .prepare("SELECT chunk_id, reason FROM failed_chunks WHERE note_id = 'n.md' AND reason = 'too-long'")
+      .prepare("SELECT chunk_id, reason FROM failed_chunks WHERE note_id = 'n.md'")
       .all() as Array<{ chunk_id: string; reason: string }>;
-    expect(failed).toHaveLength(1);
-    // The failed chunk's row exists (so it isn't retried until it changes) but
-    // has no vector; the other two have vectors.
+    expect(failed).toEqual([{ chunk_id: 'n.md::1', reason: 'embed-error' }]);
     expect(count(db, "SELECT COUNT(*) AS n FROM chunks WHERE node_id = 'n.md'")).toBe(3);
     expect(count(db, 'SELECT COUNT(*) AS n FROM chunks_vec')).toBe(2);
+  });
+
+  it('a chunk the server rejects as too long is split and every piece embedded — none skipped', async () => {
+    const para = (i: number) => `Paragraph ${i} has some ordinary prose that fills the line.`;
+    const body = `# Long\n\n${Array.from({ length: 16 }, (_, i) => para(i)).join('\n\n')}\n`;
+    writeFileSync(join(vault, 'n.md'), body);
+
+    const embedder = new SmallContextEmbedder(300);
+    const stats = await new IndexPipeline(db, embedder).index(vault);
+
+    expect(stats.chunksSkipped).toBe(0);
+    const pieces = db
+      .prepare("SELECT content FROM chunks WHERE node_id = 'n.md' ORDER BY chunk_index")
+      .all() as Array<{ content: string }>;
+    expect(pieces.length).toBeGreaterThan(1);
+    // Every piece fits and together they still hold every paragraph.
+    for (const p of pieces) expect(`Long\n\n${p.content}`.length).toBeLessThanOrEqual(300);
+    const joined = pieces.map((p) => p.content).join('\n\n');
+    for (let i = 0; i < 16; i++) expect(joined).toContain(para(i));
+    expect(count(db, 'SELECT COUNT(*) AS n FROM chunks_vec')).toBe(pieces.length);
+    expect(count(db, "SELECT COUNT(*) AS n FROM failed_chunks WHERE note_id = 'n.md'")).toBe(0);
+
+    // A second pass over the unchanged note needs no embedder calls at all:
+    // the pieces are found again by content.
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(join(vault, 'n.md'), future, future);
+    const again = new SmallContextEmbedder(300);
+    await new IndexPipeline(db, again).index(vault);
+    expect(again.calls).toBe(0);
+  });
+
+  it('a chunk that never fits is recorded once and not retried on later passes', async () => {
+    writeFileSync(join(vault, 'n.md'), `# Huge\n\n${'x'.repeat(2000)}\n`);
+    const first = new SmallContextEmbedder(5); // nothing ever fits
+    const stats = await new IndexPipeline(db, first).index(vault);
+    expect(stats.chunksSkipped).toBeGreaterThan(0);
+    expect(count(db, "SELECT COUNT(*) AS n FROM failed_chunks WHERE reason = 'too-long-unsplittable'")).toBe(
+      stats.chunksSkipped,
+    );
+
+    const future = new Date(Date.now() + 60_000);
+    utimesSync(join(vault, 'n.md'), future, future);
+    const again = new SmallContextEmbedder(5);
+    await new IndexPipeline(db, again).index(vault);
+    expect(again.calls).toBe(0);
   });
 
   it('unchanged chunks are not re-embedded on a second pass', async () => {
@@ -178,7 +245,7 @@ describe('IndexPipeline — batched embedding', () => {
     expect(stats.nodesIndexed).toBe(1);
     expect(stats.chunksOk).toBe(3);
     expect(embedder.batchSizes).toEqual([]);
-    expect(embedder.singleCalls).toBe(1); // note-level only
+    expect(embedder.singleCalls).toBe(0); // the note vector is averaged, not embedded
   });
 });
 

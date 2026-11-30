@@ -77,7 +77,7 @@ StandardError=append:%h/.local/state/obsidian-brain-index.err
 Notes:
 
 - `%h` is expanded by systemd to your `$HOME` directory.
-- Adjust `/usr/bin/obsidian-brain` to match wherever `which obsidian-brain` reports on your system. If you installed node via `nvm`, the binary will be under `/absolute/path/to/.nvm/versions/node/vXX.Y.Z/bin/obsidian-brain` — use that full path; systemd does **not** expand `~` inside `ExecStart`.
+- Adjust `/usr/bin/obsidian-brain` to match wherever `which obsidian-brain` reports on your system. If you installed node via `nvm`, the binary will be under `/absolute/path/to/.nvm/versions/node/vXX.Y.Z/bin/obsidian-brain` — use that full path; systemd does **not** expand `~` inside `ExecStart`. The `obsidian-brain` script starts with `#!/usr/bin/env node`, so nvm's `node` must be on the service's `PATH` too: add `Environment=PATH=/absolute/path/to/.nvm/versions/node/vXX.Y.Z/bin:/usr/bin:/bin`.
 - `Type=oneshot` is correct here: the reindex runs to completion and exits; the timer will trigger the next run.
 
 ## 2. Create the timer unit
@@ -134,7 +134,7 @@ journalctl --user -u obsidian-brain.service -n 50
 tail -f ~/.local/state/obsidian-brain-index.log
 ```
 
-`journalctl` shows systemd's view of every execution (exit codes, timings). The log file captures the indexer's stdout; the `.err` file captures stderr.
+`journalctl` shows systemd's view of every execution (exit codes, timings). The `.log` file gets the JSON summary `obsidian-brain index` prints after each run; the `.err` file gets its progress messages, warnings and errors.
 
 ## 6. Trigger a run manually
 
@@ -169,7 +169,7 @@ Log files under `~/.local/state/` are left in place — remove them manually if 
 ## 9. Troubleshooting
 
 - **`status=203/EXEC`** — systemd could not execute the binary. Usually the path in `ExecStart` is wrong. Run `which obsidian-brain` and put that exact absolute path into the unit file, then `systemctl --user daemon-reload` and try again.
-- **nvm users** — always use the fully expanded absolute path (for example `/absolute/path/to/.nvm/versions/node/v20.11.1/bin/obsidian-brain`). systemd does **not** expand `~` inside `ExecStart`, so paths like `~/.nvm/...` will fail with 203/EXEC.
+- **nvm users** — always use the fully expanded absolute path (for example `/absolute/path/to/.nvm/versions/node/v22.12.0/bin/obsidian-brain`). systemd does **not** expand `~` inside `ExecStart`, so paths like `~/.nvm/...` will fail with 203/EXEC. If the log says `/usr/bin/env: 'node': No such file or directory`, add nvm's `bin` folder to the service's `PATH` as shown in step 1.
 - **Timer not firing** — `systemctl --user list-timers` must show `obsidian-brain.timer` with a real `NEXT` time. If it doesn't appear, re-run `systemctl --user enable --now obsidian-brain.timer`. If `NEXT` is `n/a`, double-check the `[Timer]` section syntax.
 - **`better-sqlite3` native-module errors** — the native binding must be built against the same node version systemd will invoke. Rebuild it with that node on your `PATH`:
 

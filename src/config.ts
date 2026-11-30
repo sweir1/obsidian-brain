@@ -37,8 +37,8 @@ export function resolveDataConfig(overrides: { dataDir?: string } = {}): { dataD
 }
 
 export function resolveConfig(overrides: ConfigOverrides): Config {
-  // VAULT_PATH is the documented name; KG_VAULT_PATH is the legacy alias
-  // carried over from obra so existing users don't break.
+  // VAULT_PATH is the documented name; KG_VAULT_PATH is a legacy alias,
+  // kept so existing setups don't break.
   const vaultPath = overrides.vaultPath
     ?? process.env.VAULT_PATH
     ?? process.env.KG_VAULT_PATH;

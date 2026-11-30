@@ -19,14 +19,26 @@ The default `hybrid` search mode fuses chunk-level semantic rank and full-text B
 
 **Empty / frontmatter-only notes.** Daily notes (`# 2026-04-25` only), frontmatter-only metadata notes, embeds-only collector notes, and any note shorter than `minChunkChars` after stripping frontmatter would otherwise produce zero chunks. The indexer synthesises a fallback chunk from `title + tags + scalar frontmatter values + first 5 wikilink/embed targets` so these notes stay searchable by name. Notes with literally nothing to embed (no title, no frontmatter, no body) are recorded once in `failed_chunks` with reason `no-embeddable-content` and skipped permanently — surfaced as a distinct bucket in `index_status` so the count of "missing embeddings" reflects only genuine failures, not the daily-note tail.
 
-## Adaptive chunk-size budget
+## Chunk size and the model's limit
 
-Chunk size is bounded by the active embedder's max input length (`model_max_length` from the loaded tokenizer / `/api/show` for Ollama / the bundled seed for canonical presets). The chunker aims for `floor(0.9 × min(advertised, discovered))` tokens per chunk so a tail of long sentences won't push individual chunks over the model's hard cap.
+Every chunk has to fit the model's input limit, or the model ignores the end of it. Two passes make sure it does:
 
-If a chunk does fail to embed with a "too long" error, the fault-tolerant loop records it in `failed_chunks` and ratchets `discovered_max_tokens` down by half so subsequent chunks aim smaller. Two safeguards on top:
+1. **Sizing by characters.** The chunker first aims for `floor(0.9 × limit)` tokens per chunk, estimated at 2.5 characters per token. The limit is the model's `model_max_length` (tokenizer), `/api/show` for Ollama, or the bundled seed. For long-context models — anything that accepts more than 1,024 tokens, such as `qwen3-embedding` or `nomic-embed-text` — chunks are sized as if the limit were 512 tokens: retrieval works best with chunks of a few hundred tokens, and a chunk the size of a whole note can't point you at the section that matched. Set `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS` to choose a different size; it's always honoured.
+2. **Fitting by real tokens.** Characters-per-token varies a lot — English prose runs about 5, code 2.5–3, tables and LaTeX about 2, Chinese and Japanese text under 2 — so dense chunks can overflow the estimate. With the default transformers.js models the indexer then counts each chunk's **exact** model input (the query/document prefix, the heading and the model's start and end tokens) with the model's own tokenizer, and splits only the chunks that are over the limit, at a paragraph, then a line, a sentence, a space, or an exact cut. Pieces aim for 95% of the limit. Counting costs about 0.2 ms per chunk.
 
-- **Floor at `MIN_DISCOVERED_TOKENS=256`** (clamped to advertised for tinier models) so a single freak chunk failure can no longer halve the budget down into single-sentence territory. Below 256 tokens, chunks are too small to carry meaningful semantic context — the floor preserves search quality.
-- **Reset on every full reindex.** `discovered_max_tokens` is wiped back to advertised at the top of `IndexPipeline.index()` so cross-boot drift can't accumulate. Each full reindex starts from the model's full advertised limit.
+Ollama and OpenAI-compatible servers report an oversized input by erroring (see below), so for them the indexer splits on the error instead:
+
+- **"Too long" → split and retry.** A chunk the server rejects as too long is split in two at the most natural boundary and each half retried, up to six times. Only a piece that still doesn't fit after that is recorded in `failed_chunks` (reason `too-long-unsplittable`) and skipped — it isn't retried on every pass. The error is recognised from its text, whichever server sent it (Ollama, llama.cpp, vLLM, TEI, OpenAI), including the ones that answer HTTP 500.
+- **The chunk size never shrinks behind your back.** A "too long" failure is handled by splitting that one chunk; it doesn't lower the chunk size for the rest of the vault.
+- **Hugging Face TEI** truncates silently by default on `/v1/embeddings` and can't be told otherwise per request. Start it with `--auto-truncate=false` so oversized chunks error and get split.
+
+**No text is left out.** A piece under `minChunkChars` (50 characters) that's left over when a long section is split — typically its closing paragraph or sentence — is merged into the piece before it, or kept on its own if that piece is full. Only a section that's tiny as a whole is skipped (a note with nothing longer gets the title-based fallback chunk).
+
+Splitting a chunk doesn't re-embed the rest of the note: stored vectors are matched to chunks by their text, so a chunk that moved because another one split keeps its vector.
+
+## Each note's overall vector
+
+Besides one vector per chunk, every note has an overall vector: the length-weighted average of its chunk vectors, normalised. It covers the whole note and costs no embedding call.
 
 ## Multilingual / non-English vaults
 
@@ -40,14 +52,14 @@ Set one env var and restart. The multilingual path Just Works via transformers.j
       "args": ["-y", "obsidian-brain@latest", "server"],
       "env": {
         "VAULT_PATH": "/absolute/path/to/your/vault",
-        "EMBEDDING_PRESET": "multilingual"
+        "EMBEDDING_PRESET": "multilingual-quality"
       }
     }
   }
 }
 ```
 
-This pulls `Xenova/multilingual-e5-small` (384-dim, 94 languages, ~135 MB one-time download = 118 MB ONNX + 17 MB tokenizer). The mandatory `query: ` / `passage: ` E5 prefixes are applied automatically per task type — you don't need to think about them. The auto-reindex triggers on next boot; incremental reindexes after that are imperceptibly different from the English presets thanks to SHA-256 content-hash dedup.
+This pulls `Xenova/multilingual-e5-base` (768-dim, ~280 MB one-time download). For a smaller ~135 MB download use `multilingual` (`Xenova/multilingual-e5-small`, 384-dim) instead. The mandatory `query: ` / `passage: ` E5 prefixes are applied automatically per task type — you don't need to think about them. The auto-reindex triggers on next boot; incremental reindexes after that are imperceptibly different from the English presets thanks to SHA-256 content-hash dedup.
 
 For preset quality comparisons and the Ollama- and llama.cpp-based multilingual options, see [Models](models.md#presets).
 
@@ -90,7 +102,7 @@ export OLLAMA_EMBEDDING_DIM=768
 !!! note "Auto-pull on first boot"
     Bare model ids like `nomic-embed-text` and `qwen3-embedding:0.6b` (Ollama's official `library/` namespace) auto-pull when the server first boots, so the `ollama pull` step above is technically optional for those. **Third-party namespaces** (`user/custom-fork`, `myregistry.com/team/model`) require `OBSIDIAN_BRAIN_OLLAMA_BYOM_AUTO_PULL=1` to opt in — this is a security default, since Ollama has no built-in trust gate for crafted manifests (CVE-2024-37032). Full allowlist table + escape hatches in [Models → BYOM Ollama auto-pull](models.md#byom-ollama-auto-pull-allowlist-opt-in).
 
-Well-known dims: `nomic-embed-text` = 768, `mxbai-embed-large` = 1024, `bge-large` = 1024, `qwen3-embedding-8b` = 4096. If `OLLAMA_EMBEDDING_DIM` is unset the server probes the model on first startup.
+Well-known dims: `nomic-embed-text` = 768, `mxbai-embed-large` = 1024, `bge-large` = 1024, `qwen3-embedding:8b` = 4096. If `OLLAMA_EMBEDDING_DIM` is unset the server probes the model on first startup.
 
 The resolver chain (override → cache → seed → HF → embedder probe → fallback) supplies authoritative query/document prefixes — the canonical `multilingual-ollama` preset (`qwen3-embedding:0.6b`) ships its instruction-aware query prompt from the seed, and BYOM Ollama models inherit prefixes via the same chain. As a fallback (init-time probe before the resolver runs, plus tests), `OllamaEmbedder.getPrefix` applies family heuristics: `nomic-embed-text` gets `search_query: ` / `search_document: `; `e5-` gets `query: ` / `passage: `; `qwen` gets `Query: `; `mxbai-embed-large` / `mixedbread*` get `Represent this sentence for searching relevant passages: ` on queries. No user action needed.
 
@@ -204,8 +216,8 @@ surface, so a few things degrade — all deliberately, and none of them fatal:
   number for chunk budgeting, since a 32 k-token chunk fails against a server
   booted with `-c 8192` no matter what the checkpoint supports.
 - **Vectors are re-normalised client-side** if the server didn't. llama.cpp
-  L2-normalises by default; the protocol doesn't require it, and the search path
-  compares with a plain dot product.
+  L2-normalises by default, but the protocol doesn't require it, and the index
+  ranks by distance, which only matches similarity ranking for unit-length vectors.
 
 Switching provider triggers an auto-reindex on next boot — the index stores
 `openai:<model>` as the identifier. Because that label stays constant when you

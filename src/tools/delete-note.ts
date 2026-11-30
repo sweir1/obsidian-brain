@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
 import { runBackgroundReindex } from './background-reindex.js';
 import type { ServerContext } from '../context.js';
-import { resolveNodeName } from '../resolve/name-match.js';
+import { resolveUniqueNote } from '../resolve/name-match.js';
 import { deleteNote, type DeleteResult } from '../vault/mover.js';
 import type { ContextualResult } from './hints.js';
 import { getNode } from '../store/nodes.js';
@@ -24,16 +24,16 @@ export function registerDeleteNoteTool(server: McpServer, ctx: ServerContext): v
   registerTool(
     server,
     'delete_note',
-    'Permanently delete a note. Removes the file from disk AND its index rows (edges, embedding, node). Requires `confirm: true` to guard against accidents. When the delete removes inbound edges, the response is wrapped in a next_actions envelope suggesting a follow-up `rank_notes(method=pagerank, minIncomingLinks=0)` to spot newly orphaned notes.',
+    'Permanently delete a note. Removes the file from disk AND its index rows (edges, embedding, node). Requires `confirm: true` to guard against accidents. When the deleted note had outgoing links (so the notes it linked to may now be orphans), the response is wrapped in a next_actions envelope suggesting a follow-up `rank_notes(metric=influence, minIncomingLinks=0)` to spot newly orphaned notes.',
     {
-      name: z.string().describe('Path or fuzzy match of the note to delete.'),
+      name: z.string().describe('Note to delete. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on.'),
       confirm: z.literal(true).describe('Must literally be `true` to execute. Guards against accidental deletion.'),
       dryRun: z.boolean().optional().describe('If true, report what would be deleted without removing any files.'),
     },
     async (args) => {
       const { name, dryRun } = args;
 
-      const fileRelPath = resolveToSinglePath(name, ctx);
+      const fileRelPath = resolveUniqueNote(name, ctx.db, { allowFuzzy: false }).nodeId;
 
       if (dryRun === true) {
         // Preview what would be deleted without mutating anything.
@@ -88,28 +88,7 @@ export function registerDeleteNoteTool(server: McpServer, ctx: ServerContext): v
 
       return payload;
     },
+    { annotations: { title: 'Delete note', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } },
   );
 }
 
-function resolveToSinglePath(name: string, ctx: ServerContext): string {
-  const matches = resolveNodeName(name, ctx.db);
-  if (matches.length === 0) {
-    throw new Error(`No note found matching "${name}"`);
-  }
-  const first = matches[0]!;
-  const ambiguous =
-    matches.length > 1 &&
-    (first.matchType === 'substring' ||
-      first.matchType === 'case-insensitive' ||
-      first.matchType === 'alias');
-  if (ambiguous) {
-    const candidates = matches
-      .slice(0, 10)
-      .map((m) => `- ${m.title} (${m.nodeId})`)
-      .join('\n');
-    throw new Error(
-      `Multiple notes match "${name}". Please be more specific. Candidates:\n${candidates}`,
-    );
-  }
-  return first.nodeId;
-}

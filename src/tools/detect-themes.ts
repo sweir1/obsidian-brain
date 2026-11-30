@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 import { getAllCommunities, getCommunity } from '../store/communities.js';
 import { getNode, listNodeMeta, type NodeMeta } from '../store/nodes.js';
@@ -98,6 +98,7 @@ export function registerDetectThemesTool(
       if (warning) result.warning = warning.message;
       return result;
     },
+    { annotations: { title: 'Detect themes', ...READ_ONLY_TOOL } },
   );
 }
 

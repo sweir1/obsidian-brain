@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
+import { writeSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createContext } from './context.js';
@@ -37,6 +38,7 @@ import { registerDataviewQueryTool } from './tools/dataview-query.js';
 import { registerBaseQueryTool } from './tools/base-query.js';
 import { registerIndexStatusTool } from './tools/index-status.js';
 import { registerVaultHealthTool } from './tools/vault-health.js';
+import { runRepair, markRepairDone, removeRepairBackupIfFinished, pendingRepairNotes } from './pipeline/repair.js';
 
 export async function startServer(): Promise<void> {
   debugLog('startServer: entry — registering signal handlers BEFORE any await');
@@ -182,6 +184,10 @@ export async function startServer(): Promise<void> {
           { firstTime: true },
         );
         await ctx.ensureEmbedderReady();
+        // Built by this version from scratch: nothing for the one-time repair
+        // to fix — recorded now, so an interrupted first index isn't
+        // "repaired" on the next start.
+        markRepairDone(ctx.db);
         ctx.enqueueBackgroundReindex(async () => {
           const stats = await ctx.pipeline.index(ctx.config.vaultPath);
           logger.info(
@@ -218,6 +224,24 @@ export async function startServer(): Promise<void> {
           }
         }
 
+        // One-time repair of indexes built by older versions (see
+        // src/pipeline/repair.ts). Queued before the catch-up below, which
+        // then re-chunks exactly the notes it flagged; with catch-up off it
+        // re-indexes them itself. A failure is logged and retried next start.
+        ctx.enqueueBackgroundReindex(async () => {
+          try {
+            await runRepair(ctx.db, ctx.embedder, { dbPath: ctx.config.dbPath, vaultPath: ctx.config.vaultPath });
+            // With catch-up off, re-index flagged notes here — including ones
+            // left over when a previous run stopped before re-indexing them.
+            if (pendingRepairNotes(ctx.db) > 0 && process.env.OBSIDIAN_BRAIN_NO_CATCHUP === '1') {
+              await ctx.pipeline.index(ctx.config.vaultPath);
+              removeRepairBackupIfFinished(ctx.db);
+            }
+          } catch (err) {
+            logger.warn(`index repair failed — it will resume on the next start: ${String(err)}`, { error: String(err) });
+          }
+        });
+
         // Subsequent-boot catchup: the client has gone away and come back, and
         // notes may have been edited on disk in the meantime. Run an incremental
         // full-vault reindex in the background so the client gets `tools/list`
@@ -227,6 +251,8 @@ export async function startServer(): Promise<void> {
         if (process.env.OBSIDIAN_BRAIN_NO_CATCHUP !== '1') {
           ctx.enqueueBackgroundReindex(async () => {
             const stats = await ctx.pipeline.index(ctx.config.vaultPath);
+            // The repair's flagged notes are re-indexed now; drop its backup.
+            removeRepairBackupIfFinished(ctx.db);
             if (stats.nodesIndexed > 0) {
               const suffix = wasReindexFromScratch
                 ? 're-embedded after model/schema change'
@@ -321,8 +347,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       err instanceof Error ? err.stack ?? err.message : String(err)
     }\n`;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      require('node:fs').writeSync(2, msg);
+      writeSync(2, msg);
     } catch {
       // Fall back to async if writeSync is unavailable for any reason —
       // not ideal but better than nothing.

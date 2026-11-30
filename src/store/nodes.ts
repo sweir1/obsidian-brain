@@ -141,8 +141,9 @@ export function deleteNode(db: DatabaseHandle, id: string): void {
   const chunkRows = db
     .prepare('SELECT rowid FROM chunks WHERE node_id = ?')
     .all(id) as Array<{ rowid: number }>;
+  const deleteVector = db.prepare('DELETE FROM chunks_vec WHERE rowid = ?');
   for (const cr of chunkRows) {
-    db.prepare('DELETE FROM chunks_vec WHERE rowid = ?').run(BigInt(cr.rowid));
+    deleteVector.run(BigInt(cr.rowid));
   }
   db.prepare('DELETE FROM chunks WHERE node_id = ?').run(id);
 

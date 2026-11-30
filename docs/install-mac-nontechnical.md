@@ -123,9 +123,9 @@ Jan's settings UI has an MCP section — enter the server as a new entry there. 
 
 Quit the app fully with **⌘ Q** (closing the window is not enough — the background process keeps running). Then relaunch.
 
-On first boot the server downloads the embedding model (~34 MB) and indexes your vault. This takes 30–60 seconds.
+On first boot the server downloads the embedding model (~34 MB) and indexes your vault in the background. This takes under a minute for a small vault and a few minutes for thousands of notes. Until it's done, searches may answer that the server is still preparing — try again shortly.
 
-**You should see** obsidian-brain's tools appear in the client within 30–60 seconds.
+**You should see** obsidian-brain's tools appear in the client within a few seconds.
 
 ## Step 8 — If something went wrong
 

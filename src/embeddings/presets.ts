@@ -102,7 +102,6 @@ export interface PresetConfig {
 
 /** One-shot warning trackers (process-lifetime). */
 const _warnedAliases = new Set<string>();
-let _warnedMultilingualQualityBug = false;
 let _warnedProviderMismatch = false;
 
 function _emitAliasWarning(rawName: string, canonical: EmbeddingPresetName): void {
@@ -124,18 +123,6 @@ function _emitAliasWarning(rawName: string, canonical: EmbeddingPresetName): voi
       { rawName, canonical },
     );
   }
-}
-
-function _emitMultilingualQualityWarning(): void {
-  if (_warnedMultilingualQualityBug) return;
-  _warnedMultilingualQualityBug = true;
-  logger.warn(
-    `⚠ EMBEDDING_PRESET="multilingual-quality" (Xenova/multilingual-e5-base) has a known token_type_ids ` +
-    `bug in transformers.js for inputs > ~400 words (transformers.js#267). Notes that hit this bug are recorded in the ` +
-    `failed_chunks table and surfaced via the index_status tool. For lossless multilingual quality, prefer ` +
-    `EMBEDDING_PRESET=multilingual-ollama (qwen3-embedding:0.6b via Ollama, 32768 ctx, MTEB multi 64.3 vs e5-base's 59.0). ` +
-    `For smaller-but-tolerant transformers.js: EMBEDDING_PRESET=multilingual.`,
-  );
 }
 
 function _emitProviderMismatchWarning(
@@ -241,7 +228,6 @@ export function resolvePresetConfig(env: NodeJS.ProcessEnv): PresetConfig {
   if (userSetPreset) {
     const rawName = env.EMBEDDING_PRESET!.trim().toLowerCase();
     const canonical = _resolveCanonicalPreset(rawName);
-    if (canonical === 'multilingual-quality') _emitMultilingualQualityWarning();
     const preset = EMBEDDING_PRESETS[canonical];
 
     // No provider override → preset's declared (provider, model) pair.
@@ -297,10 +283,6 @@ export function resolveEmbeddingProvider(env: NodeJS.ProcessEnv): EmbeddingProvi
 // ─── Test-only helpers (do NOT call in production) ──────────────────────
 export function _resetAliasWarnings(): void {
   _warnedAliases.clear();
-}
-
-export function _resetMultilingualQualityWarning(): void {
-  _warnedMultilingualQualityBug = false;
 }
 
 export function _resetProviderMismatchWarning(): void {

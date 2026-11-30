@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+<style>
+.t{fill:none;stroke:#FFFFFF;stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round}
+.p{fill:#C4B5FD;stroke:#FFFFFF;stroke-width:1.8}
+
+</style>
+<path class="t" d="M3.20,28.80 L13.44,19.20 L21.12,13.44 L28.80,3.20"/><path class="t" d="M13.44,19.20 L7.68,7.04"/><circle class="p" cx="13.44" cy="19.20" r="4.10"/><circle class="p" cx="7.68" cy="7.04" r="4.10"/>
+</svg>

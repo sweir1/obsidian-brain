@@ -50,6 +50,19 @@ export interface Embedder {
    */
   embedBatch?(texts: string[], taskType?: 'document' | 'query'): Promise<Float32Array[]>;
 
+  /**
+   * Optional: the exact number of tokens the model reads for `text` — the
+   * same string `embed()` builds (query/document prefix included) and the
+   * model's start/end special tokens. Null when no tokenizer is available.
+   * Implemented where the tokenizer runs in-process (transformers.js); remote
+   * servers instead report an oversized input by erroring, and the indexer
+   * splits and retries.
+   */
+  countTokens?(text: string, taskType?: 'document' | 'query'): number | null;
+
+  /** Optional: the model's hard input limit in tokens, from its tokenizer. Null if unknown. */
+  tokenLimit?(): number | null;
+
   /** Output dimensionality — same for every vector this Embedder produces. */
   dimensions(): number;
 

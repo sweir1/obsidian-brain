@@ -12,7 +12,7 @@ Local reference for cutting releases of obsidian-brain. Not part of the docs sit
 
 ```bash
 npm run preflight       # read-only, mirrors CI
-npm run preflight:fix   # writes gen-docs / gen-tools-docs / gen-readme-recent first, then preflight
+npm run preflight:fix   # writes gen-docs / gen-tools-docs / gen-readme-recent / gen-facts first, then preflight
 ```
 
 Use `preflight:fix` after editing `docs/CHANGELOG.md` (or any source the generators read — tool schemas, presets, preflight steps, the SQLite schema). It's dev-convenience only — CI and `promote.mjs` both still call read-only `preflight`. If `preflight:fix` mutates files, commit them before `npm run promote` (its clean-tree assertion catches it on purpose).
@@ -48,7 +48,7 @@ If green, skip to [How to release — one command](#how-to-release--one-command)
 1. **CHANGELOG entry** at the top of `docs/CHANGELOG.md`. Format must match `## vX.Y.Z — YYYY-MM-DD — <title>` exactly — the `release.yml` `awk` extractor keys off this. See [CHANGELOG conventions](#changelog-conventions).
 2. **Prune `docs/roadmap.md`'s "Planned / In progress"** if listed items are now shipping. "Recently shipped" auto-populates from CHANGELOG — don't touch it.
 3. **If you touched a CLI subcommand or flag, update `docs/cli.md`.** `test/cli/help-snapshot.test.ts` snapshots `--help` as a forcing function. Regenerate with `vitest -u test/cli/help-snapshot.test.ts`; review the diff.
-4. **No self-version refs in docs prose** (everywhere except `docs/CHANGELOG.md`, `docs/roadmap.md`, `docs/migration-aaronsb.md`) **AND in user-facing source strings** (tool descriptions in `src/tools/*.ts`, stderr writes, CLI help, error messages, bootstrap reasons in `src/pipeline/bootstrap.ts`). Phrases like "since v1.4.0" rot the moment a feature ships further back than the string remembers. Describe behaviour in present tense. **External dependency contracts** (`plugin v0.2.0+`, `Obsidian ≥ 1.10.0`, `Node ≥ 20`) **stay** — that's the user contract.
+4. **No self-version refs in docs prose** (everywhere except `docs/CHANGELOG.md` and `docs/roadmap.md`) **AND in user-facing source strings** (tool descriptions in `src/tools/*.ts`, stderr writes, CLI help, error messages, bootstrap reasons in `src/pipeline/bootstrap.ts`). Phrases like "since v1.4.0" rot the moment a feature ships further back than the string remembers. Describe behaviour in present tense. **External dependency contracts** (`plugin v0.2.0+`, `Obsidian ≥ 1.10.0`, `Node ≥ 22.12`) **stay** — that's the user contract.
 
    Bootstrap reason strings: plain English. "embedding model changed", not "embedder identity hash changed". Technical detail belongs in code comments.
 
@@ -57,7 +57,7 @@ If green, skip to [How to release — one command](#how-to-release--one-command)
    ```bash
    # Docs grep (manual sanity-check; same logic as the test below):
    grep -rnE "(since|in|as of|added in) v[0-9]+\\.[0-9]+(\\.[0-9]+)?\\b" docs/ \
-     | grep -v "CHANGELOG.md\\|roadmap.md\\|migration-aaronsb.md\\|plugin v\\|plugin ≥"
+     | grep -v "CHANGELOG.md\\|roadmap.md\\|plugin v\\|plugin ≥"
 
    # CI-blocking test (scans src/**/*.ts string literals for vX.Y(.Z) outside
    # hyphenated identifiers like bge-small-en-v1.5):
@@ -78,16 +78,27 @@ Works because `gen-readme-recent.mjs` is tag-aware: it includes only versions wi
 
 ---
 
+### Test build on npm `next` (optional, before a risky release)
+
+For a release that changes stored data (an index repair, a schema change), publish a test build first and use it for a few days before promoting:
+
+```bash
+# dev must be pushed and CI green — this path skips the CI gate
+gh workflow run release.yml --ref dev -f version=1.8.5-rc.1
+```
+
+A version with a `-` suffix is published to npm's **`next`** tag only: `npx obsidian-brain` and `@latest` users never get it, the MCP Registry is skipped, and the GitHub Release is a pre-release on that exact commit, using the notes of the version it previews (`## v1.8.5`). Point a client at it with `npx -y obsidian-brain@next server`. Another round is `-rc.2`; npm never accepts the same version twice. A plain `X.Y.Z` dispatched from a branch other than `main` is refused, so dev code can never reach `latest` this way. When it's good, `npm run promote -- <sha>` publishes the real version to `latest` as usual. Nothing needs cleaning up afterwards — `next` just keeps pointing at the last test build.
+
 ## What `npm version patch|minor|major` does
 
 1. Bumps `package.json` version.
-2. Fires the `version` lifecycle hook (`scripts/sync-server-version.mjs`) — rewrites every `"version"` field in `server.json` via regex (preserves inline formatting), then `git add server.json`.
-3. Creates commit `chore: vX.Y.Z` containing `package.json` + `server.json`.
+2. Fires the `version` lifecycle hook: `scripts/sync-server-version.mjs` rewrites every `"version"` field in `server.json` via regex (preserves inline formatting), `scripts/gen-readme-recent.mjs` refreshes the README's recent-releases block, then `git add server.json README.md`.
+3. Creates commit `X.Y.Z` (npm's default message) containing `package.json`, `package-lock.json`, `server.json` and `README.md`.
 4. Creates annotated tag `vX.Y.Z`.
 5. Fires the `postversion` hook: `git push --follow-tags` — pushes commit + tag in one call, triggering `release.yml`.
 
 ```json
-"version":     "node scripts/sync-server-version.mjs && git add server.json",
+"version":     "node scripts/sync-server-version.mjs && node scripts/gen-readme-recent.mjs && git add server.json README.md",
 "postversion": "git push --follow-tags"
 ```
 
@@ -237,13 +248,15 @@ git push origin dev                    # plain push, no force
 10. Restore MTEB venv (cache hit fast-path).
 11. Create venv + install mteb (cache miss only).
 12. Regenerate model seed JSON (`data/seed-models.json` from MTEB's Python registry).
-13. Validate seed JSON parses.
-14. Install mcp-publisher.
-15. **Validate `server.json`** — pre-publish gate.
-16. Publish to npm (OIDC, with provenance).
-17. Login to MCP Registry (OIDC).
-18. Publish to MCP Registry.
-19. Create / refresh GitHub Release (mark as latest).
+13. Warn if the model seed wasn't regenerated.
+14. Validate seed JSON parses.
+15. Install mcp-publisher.
+16. **Validate `server.json`** — pre-publish gate.
+17. Publish to npm (OIDC, with provenance) — skipped if that version is already on npm, so a re-run after a later failure works.
+18. Wait for npm to serve the new version (the MCP Registry rejects a version npm doesn't serve yet).
+19. Login to MCP Registry (OIDC) — `latest` releases only.
+20. Publish to MCP Registry — `latest` releases only.
+21. Create / refresh GitHub Release (marked latest, or a pre-release for a `next` build).
 
 `ci.yml` runs the full validation suite (tests + coverage, smoke, docs:build, gen-docs drift, codespell, plugin version check) on the same commit in parallel. `release.yml` deliberately does **not** re-run any of that — step 3's CI gate is the authoritative proof.
 
@@ -270,10 +283,10 @@ Every release rebuilds `data/seed-models.json` from MTEB's Python registry, so t
 ### npm publish
 
 ```
-npm publish --access public
+npm publish --access public --tag "$CHANNEL"   # latest, or next for a pre-release
 ```
 
-OIDC auth — no `NPM_TOKEN` secret. Trusted publisher configured once under the npmjs.com package settings (org `sweir1`, repo `obsidian-brain`, workflow `release.yml`). Publishes under the `latest` dist-tag.
+OIDC auth — no `NPM_TOKEN` secret. Trusted publisher configured once under the npmjs.com package settings (org `sweir1`, repo `obsidian-brain`, workflow `release.yml`). Publishes under the `latest` dist-tag, or `next` for a pre-release version (see [Test build on npm `next`](#test-build-on-npm-next-optional-before-a-risky-release)).
 
 ### MCP Registry publish
 
@@ -392,6 +405,7 @@ Nobody bypasses, not even admin.
 Admin can bypass (`bypass_mode: always`). Non-admins can't.
 
 - Linear history required (`required_linear_history`). No merge commits on main. `promote`'s cherry-picks + `npm version`'s bump commit both satisfy this naturally.
+- Pull request required (`pull_request`, no approvals needed). Non-admins can't push to main directly.
 - CI must pass (`required_status_checks` on context `Build, test, smoke, docs`). Any PR to main needs green CI. Dependabot is the primary beneficiary.
 
 Why admin bypass here: `promote` pushes the bump commit + tag directly to main. That push hasn't been through CI at push time — CI fires on the push, concurrent with `release.yml`. Without bypass, `required_status_checks` would block the push itself. The publish gate lives in `release.yml`'s "Wait for CI" step instead, which protects npm publish regardless of push path.
@@ -408,16 +422,31 @@ Why admin bypass here: `promote` pushes the bump commit + tag directly to main. 
 ```markdown
 ## vX.Y.Z — YYYY-MM-DD — Title
 
-- Bullet describing user-visible change.
-- Another bullet.
+One or two sentences on what the release is about.
+
+### When you upgrade
+
+- **What a user will notice**, and anything they need to do.
+
+### Fixed
+
+- **Symptom, in the user's words.** What was wrong and what happens now.
+
+### Docs
+
+- Page: what changed.
+
+### Tests
+
+- What is now tested.
 ```
 
 Rules:
 
 - One entry per release. No "unreleased" section.
-- Header on its own line, no trailing content after the title.
+- Header on its own line, no trailing content after the title. Use only the `###` sections the release needs.
 - Separator is em dash `—` (U+2014) with surrounding spaces — not hyphen-minus `-`, not en dash `–`. The `awk` extractor matches `( |$|—)` after the version; wrong dash → no release notes on GitHub.
-- Bullets, not prose paragraphs. Short, user-facing, past-tense.
+- Bullets under each section, not prose paragraphs. Short and user-facing.
 - Newest at top.
 - **No real names anywhere in committed artifacts** — CHANGELOG, commit messages, code comments, docs. Describe bugs by symptom and scenario, not reporter. Made-up personas ("a user with a mixed-language vault") are fine; actual names aren't. Commit messages travel with the repo and are equally public.
 

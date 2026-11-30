@@ -115,10 +115,15 @@ export function computeReadNoteHints(note: ReadNoteHintInput): ToolContext {
 
   if (note.unresolvedLinks.length > 0) {
     const first = note.unresolvedLinks[0]!;
+    // `[[folder/Name]]` → create `Name` under `folder` (create_note appends
+    // `.md` itself and requires `content`).
+    const slash = first.lastIndexOf('/');
+    const title = (slash === -1 ? first : first.slice(slash + 1)).replace(/\.md$/, '');
+    const directory = slash === -1 ? undefined : first.slice(0, slash);
     next_actions.push({
       description: `Create missing note: ${first}`,
       tool: 'create_note',
-      args: { title: first },
+      args: { title, content: '', ...(directory ? { directory } : {}) },
       reason: `Note has ${note.unresolvedLinks.length} unresolved [[...]] link${note.unresolvedLinks.length === 1 ? '' : 's'} — create '${first}' to resolve`,
     });
   }
@@ -168,7 +173,7 @@ export function computeFindConnectionsHints(
       next_actions.push({
         description: `Trace path from ${root} to ${furthest.title ?? furthest.id}`,
         tool: 'find_path_between',
-        args: { source: root, target: furthest.id },
+        args: { from: root, to: furthest.id },
         reason: `Find the shortest link chain to the furthest neighbour in this subgraph`,
       });
     }

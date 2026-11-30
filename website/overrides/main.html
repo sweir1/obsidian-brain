@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  <link rel="icon" href="{{ base_url }}/favicon.ico?v=2" sizes="32x32">
+  <link rel="apple-touch-icon" href="{{ base_url }}/assets/apple-touch-icon.png?v=2">
+  <link rel="manifest" href="{{ base_url }}/assets/site.webmanifest">
+  <meta name="theme-color" content="#7C3AED">
+  {%- if page and page.meta and page.meta.title -%}
+    {%- set share_title = page.meta.title -%}
+  {%- elif page and page.title and not page.is_homepage -%}
+    {%- set share_title = page.title ~ " · " ~ config.site_name -%}
+  {%- else -%}
+    {%- set share_title = config.site_name -%}
+  {%- endif -%}
+  {%- set share_description = (page.meta.description if page and page.meta and page.meta.description else config.site_description) | striptags | trim -%}
+  {%- set share_url = page.canonical_url if page and page.canonical_url else config.site_url -%}
+  {%- set share_image = config.site_url ~ "assets/og-card.png" %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ share_title | e }}">
+  <meta property="og:description" content="{{ share_description | e }}">
+  <meta property="og:url" content="{{ share_url }}">
+  <meta property="og:image" content="{{ share_image }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="obsidian-brain — lets Claude search, map and safely edit your Obsidian vault.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ share_title | e }}">
+  <meta name="twitter:description" content="{{ share_description | e }}">
+  <meta name="twitter:image" content="{{ share_image }}">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "obsidian-brain",
+    "alternateName": "Obsidian Brain MCP Server",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "url": "https://obsidianbrain.dev/",
+    "image": "https://obsidianbrain.dev/assets/og-card.png",
+    "license": "https://opensource.org/licenses/Apache-2.0",
+    "description": "Local Obsidian MCP server for Claude Desktop, Claude Code, and Cursor with hybrid semantic search, knowledge graph analytics, and safe vault editing. Works with Obsidian closed.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "sameAs": [
+      "https://github.com/sweir1/obsidian-brain",
+      "https://github.com/sweir1/obsidian-brain-plugin",
+      "https://www.npmjs.com/package/obsidian-brain"
+    ]
+  }
+  </script>
+{% endblock %}

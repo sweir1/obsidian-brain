@@ -49,5 +49,6 @@ export function registerCreateNoteTool(server: McpServer, ctx: ServerContext): v
       runBackgroundReindex(ctx);
       return result;
     },
+    { annotations: { title: 'Create note', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false } },
   );
 }

@@ -22,12 +22,17 @@ export async function resolvePrompts(
   modelId: string,
   revision: string,
   opts: { timeoutMs: number; retries: number; fetcher: typeof fetch },
+  /** The model's `config_sentence_transformers.json` when the caller already
+   *  fetched it (null = fetched, not found). Omit to fetch it here. */
+  prefetchedConfig?: PromptsBlock | null,
 ): Promise<ResolvedPrompts> {
   // Tier 1: canonical JSON on the model's own repo.
-  const direct = await fetchJson<PromptsBlock>(
-    `${HF_BASE}/${modelId}/resolve/${revision}/config_sentence_transformers.json`,
-    opts,
-  );
+  const direct = prefetchedConfig !== undefined
+    ? prefetchedConfig
+    : await fetchJson<PromptsBlock>(
+      `${HF_BASE}/${modelId}/resolve/${revision}/config_sentence_transformers.json`,
+      opts,
+    );
   if (direct?.prompts && (direct.prompts.query || direct.prompts.document || direct.prompts.passage)) {
     return {
       query: direct.prompts.query ?? null,

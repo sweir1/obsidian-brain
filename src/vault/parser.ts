@@ -33,6 +33,40 @@ export interface ParsedFile {
 }
 
 /**
+ * A note's title from its frontmatter. YAML can make `title` a number
+ * (`title: 123`), a list or a map: a scalar is used as text; anything else
+ * (or a blank string) falls back to the filename, as for a note without a
+ * title.
+ */
+/**
+ * The 1-based file line where the body (`content`, after frontmatter) starts,
+ * so chunk line numbers match the file — and `edit_note`'s `at_line`, which
+ * counts from the top of the file including frontmatter.
+ */
+export function bodyStartLineOf(raw: string): number {
+  try {
+    return bodyStartLine(raw, matter(raw).content);
+  } catch {
+    return 1; // malformed frontmatter: the parser treats the whole file as body
+  }
+}
+
+function bodyStartLine(raw: string, content: string): number {
+  if (content === raw || !raw.endsWith(content)) return 1;
+  const prefix = raw.slice(0, raw.length - content.length);
+  let lines = 0;
+  for (const ch of prefix) if (ch === '\n') lines++;
+  return lines + 1;
+}
+
+export function noteTitle(fm: Record<string, unknown>, relPath: string): string {
+  const raw = fm.title;
+  if (typeof raw === 'string' && raw.trim() !== '') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  return basename(relPath, '.md');
+}
+
+/**
  * Parse a single file's raw contents into a node + outbound edges + any stub
  * targets the edges point at. Pure — no I/O. Shared by parseVault (for the
  * whole-vault loop) and the watcher's single-file reindex path.
@@ -58,7 +92,7 @@ export function parseFileFromContent(
     content = raw;
   }
 
-  const title = (fm.title as string) ?? basename(relPath, '.md');
+  const title = noteTitle(fm, relPath);
 
   const inlineTags = extractInlineTags(content);
   const inlineFields = extractInlineFields(content);
@@ -69,7 +103,7 @@ export function parseFileFromContent(
     frontmatter.inline_tags = inlineTags;
   }
 
-  const node: ParsedNode = { id: relPath, title, content, frontmatter };
+  const node: ParsedNode = { id: relPath, title, content, frontmatter, bodyStartLine: bodyStartLine(raw, content) };
 
   const edges: ParsedEdge[] = [];
   const stubIds = new Set<string>();
