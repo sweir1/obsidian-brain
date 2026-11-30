@@ -1,6 +1,6 @@
 {
   "name": "obsidian-brain",
-  "version": "1.8.4",
+  "version": "1.8.5",
   "mcpName": "io.github.sweir1/obsidian-brain",
   "description": "Local Obsidian MCP server for Claude Desktop, Claude Code & Cursor: hybrid semantic + full-text search, a knowledge graph and vault editing. Local embeddings (or Ollama / llama.cpp); works without Obsidian running.",
   "type": "module",

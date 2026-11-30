@@ -120,11 +120,11 @@ Four most common:
 ## Recent releases
 
 <!-- GENERATED:recent-releases — auto-pulled from docs/CHANGELOG.md by scripts/gen-readme-recent.mjs. Edit CHANGELOG.md, then run `npm run gen-readme-recent`. -->
+- **v1.8.5** (2026-11-30) — no more cut-off chunks, better whole-note vectors, `read_note` returns whole notes, and safer write tools
 - **v1.8.4** (2026-11-30) — moved notes never drop out of the index, the model list can't be rolled back, and the seed build handles every Hugging Face failure
 - **v1.8.3** (2026-11-29) — write tools stay inside the vault, notes keep their formatting, faster indexing
 - **v1.8.2** (2026-11-27) — exclude folders from the index, and `base_query` that works on current Obsidian
 - **v1.8.1** (2026-11-26) — test suite can no longer touch your real index
-- **v1.8.0** (2026-11-26) — llama.cpp / OpenAI-compatible embeddings, vault_health tool + CLI, Obsidian-accurate link parsing, Node 22.12+
 <!-- /GENERATED:recent-releases -->
 
 → Full changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md) · Forward plan: [docs/roadmap.md](docs/roadmap.md) · Build from source: [docs/development.md](docs/development.md)
