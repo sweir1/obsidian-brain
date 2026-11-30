@@ -96,7 +96,7 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
     "fast-check": "^4.11.0",
     "oxlint": "^1.95.0",
