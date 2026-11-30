@@ -180,7 +180,7 @@ jobs:
       # observable in the workflow log without blocking the release.
       - name: Setup Python (for MTEB metadata extraction)
         id: setup-python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
