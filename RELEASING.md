@@ -259,9 +259,9 @@ Polls `gh run list --workflow CI --commit $GITHUB_SHA` every 10s, up to 60 itera
 
 `jq` rewrites `package.json.version` and both `server.json.version` and `server.json.packages[0].version` from the tag name. Defence-in-depth: under normal flow this is a no-op (`npm version` already set them). Last-chance correction if files drifted.
 
-### MTEB seed regeneration (steps 9–13)
+### MTEB seed regeneration
 
-Every release rebuilds `data/seed-models.json` from MTEB's Python registry, so the bundled seed is always fresh. The MTEB venv is cached on `runner.os + arch + python-version + hash(scripts/requirements-build-seed.txt)`. Bumping `requirements-build-seed.txt` invalidates the cache and adds ~60s to the next release; otherwise step 11 is a no-op and the venv restore is fast.
+Every release rebuilds `data/seed-models.json` from MTEB's Python registry, so the bundled seed is always fresh. The step runs with `continue-on-error`, so a broken MTEB install can't block a release — the committed seed ships instead. That fallback is never silent: a failed regeneration puts a **"Model seed not regenerated"** warning on the release run and in its job summary. If you see it, check the step log and fix the script before the next release. A single model's Hugging Face lookup failing (gated, missing, network error, bad response) is normal and only leaves that model without prompts. The MTEB venv is cached on `runner.os + arch + python-version + hash(scripts/requirements-build-seed.txt)`. Bumping `requirements-build-seed.txt` invalidates the cache and adds ~60s to the next release; otherwise step 11 is a no-op and the venv restore is fast.
 
 ### Validate `server.json` (PRE-publish)
 

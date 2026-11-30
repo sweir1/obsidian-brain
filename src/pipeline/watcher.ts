@@ -1,4 +1,5 @@
 import chokidar, { type FSWatcher } from 'chokidar';
+import { isAliasPath } from '../vault/walk.js';
 import type { ServerContext } from '../context.js';
 import { debugLog } from '../util/debug-log.js';
 import { logger } from '../util/logger.js';
@@ -94,6 +95,10 @@ export function startWatcher(
     // Belt-and-braces: never index what the `ignored` predicate excludes,
     // even if an event for such a path slips through.
     if (isIgnoredWatchPath(vaultPath, absPath)) return;
+    // A note reached through a symlink back into the vault is indexed at its
+    // real path; ignore events for the second name (unlinks included — the
+    // real note is still there).
+    if (event !== 'unlink' && isAliasPath(vaultPath, relPath)) return;
 
     const existing = pendingFiles.get(relPath);
     if (existing) clearTimeout(existing);

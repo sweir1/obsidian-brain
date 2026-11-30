@@ -69,22 +69,33 @@ export function registerMoveNoteTool(server: McpServer, ctx: ServerContext): voi
         return { dryRun: true, oldPath, newPath, linksToRewrite, totalFiles, totalOccurrences };
       }
 
-      const result = await moveNote(ctx.config.vaultPath, fileRelPath, destination);
+      // Which notes link here, read while the index still has edges keyed
+      // on the old path (renameNode repoints them).
+      const knownLinkers = knownLinkersOf(ctx.db, fileRelPath);
 
-      // Rewrite source-file content on disk FIRST — this reads edges keyed
-      // on the old path, so it must run before renameNode repoints them.
+      // Atomic DB-level rename, run the instant the file is renamed — before
+      // anything is awaited — so a background index pass can't see the file
+      // gone and drop the note in between. Every row keyed on the old path —
+      // edges (in and out), chunks (+ composite ids), sync entry, community
+      // membership — is rewritten in place, so inbound edges and stored
+      // vectors survive the rename.
+      const result = await moveNote(ctx.config.vaultPath, fileRelPath, destination, (oldRel, newRel) =>
+        renameNode(ctx.db, oldRel, newRel),
+      );
+      // If a pass already in flight removed the old row before the rename
+      // landed, rebuild the row from disk so the note is findable now; the
+      // next pass re-embeds it.
+      if (!getNode(ctx.db, result.newPath)) {
+        ctx.writer.indexFile(result.newPath);
+      }
+
       const linksRewritten = await rewriteInboundLinks(
         ctx.db,
         ctx.config.vaultPath,
         result.oldPath,
         result.newPath,
+        knownLinkers,
       );
-
-      // Atomic DB-level rename: every row keyed on the old path — edges
-      // (in and out), chunks (+ composite ids), sync entry, community
-      // membership — is rewritten in place. Inbound edges survive the
-      // rename instead of being deleted and re-derived from the reparse.
-      renameNode(ctx.db, result.oldPath, result.newPath);
 
       // If a forward-reference stub for the old stem still has inbound
       // edges (e.g. a source that linked through `_stub/${oldStem}.md` that
@@ -137,9 +148,11 @@ export async function rewriteInboundLinks(
   vaultPath: string,
   oldPath: string,
   newPath: string,
+  /** Notes known to link to `oldPath`; read from the index if omitted (before the rename). */
+  knownLinkers: ReadonlySet<string> = knownLinkersOf(db, oldPath),
 ): Promise<{ files: number; occurrences: number; rewrittenSources: string[] }> {
   const changed = await rewriteLinksAcrossVault(vaultPath, oldPath, newPath, {
-    knownLinkers: knownLinkersOf(db, oldPath),
+    knownLinkers,
     dryRun: false,
   });
   return {

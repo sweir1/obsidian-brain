@@ -1,4 +1,5 @@
 import { stat } from 'fs/promises';
+import { existsSync } from 'fs';
 import { createHash } from 'node:crypto';
 import { join } from 'path';
 import { parseVault, parseSingleFile } from '../../vault/parser.js';
@@ -56,7 +57,8 @@ import {
 } from './stubs.js';
 import { repairMissingEmbeddings } from './self-heal.js';
 import { embedTexts } from './embed-texts.js';
-import { getVaultIgnore } from '../../vault/ignore.js';
+import { getVaultIgnore, isBuiltinExcluded } from '../../vault/ignore.js';
+import { isAliasPath } from '../../vault/walk.js';
 
 debugLog('module-load: src/pipeline/indexer/index.ts');
 
@@ -148,11 +150,26 @@ export class IndexPipeline {
           .all()
           .map((r) => (r as { id: string }).id),
       ]);
-      for (const oldPath of previousPaths) {
-        if (!currentPaths.has(oldPath)) {
-          deleteNode(this.db, oldPath);
-          deletionCount++;
+      //
+      // A candidate missing from this pass's file list is only removed if
+      // its file is really gone (or now excluded). The list was taken at the
+      // start of the pass, so a note created or renamed since — e.g. by
+      // `move_note` while a background pass runs — would otherwise be
+      // dropped from the index until the next pass.
+      const ig = getVaultIgnore(vaultPath);
+      const excludedNow = (relPath: string): boolean => {
+        if (isBuiltinExcluded(relPath, false)) return true;
+        const segs = relPath.split('/');
+        for (let i = 1; i < segs.length; i++) {
+          if (ig.isUserExcluded(segs.slice(0, i).join('/'), true)) return true;
         }
+        return ig.isUserExcluded(relPath, false);
+      };
+      for (const oldPath of previousPaths) {
+        if (currentPaths.has(oldPath)) continue;
+        if (existsSync(join(vaultPath, oldPath)) && !excludedNow(oldPath) && !isAliasPath(vaultPath, oldPath)) continue;
+        deleteNode(this.db, oldPath);
+        deletionCount++;
       }
 
       // Index nodes (incremental). Group edges by source once so each note's
@@ -237,8 +254,14 @@ export class IndexPipeline {
     await this.ensureCapacity();
 
     // A note the user excluded is treated as gone: never indexed, and
-    // removed if an earlier run (before the rule existed) indexed it.
-    if (event === 'unlink' || getVaultIgnore(vaultPath).isUserExcluded(relPath, false)) {
+    // removed if an earlier run (before the rule existed) indexed it. So is a
+    // second name for a note reached through a symlink back into the vault —
+    // the note is indexed at its real path.
+    if (
+      event === 'unlink' ||
+      getVaultIgnore(vaultPath).isUserExcluded(relPath, false) ||
+      isAliasPath(vaultPath, relPath)
+    ) {
       const existed = getNode(this.db, relPath) !== undefined;
       deleteNode(this.db, relPath);
       return {

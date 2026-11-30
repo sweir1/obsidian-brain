@@ -2,7 +2,8 @@
  * Layer 2 (v1.7.5): bundled-seed JSON loader.
  *
  * Reads `data/seed-models.json` (committed anchor; refreshed by
- * `scripts/build-seed.py` at release time) and exposes a typed Map for
+ * `scripts/build-seed.py` at release time) — or the seed a user fetched with
+ * `models fetch-seed`, when that one is newer — and exposes a typed Map for
  * O(1) lookups. Pure read; no DB; no fetch.
  *
  * **Schema v2** (current): three load-bearing fields per entry —
@@ -111,39 +112,36 @@ export function loadSeed(): Map<string, SeedEntry> {
   if (cached !== null) return cached;
   cached = new Map();
 
-  let parsed: unknown;
-
-  // Priority 1: user-fetched seed at `~/.config/obsidian-brain/seed-models.json`
-  // (written by `obsidian-brain models fetch-seed`). When present and parseable,
-  // it takes precedence over the bundled package copy. This is what lets users
-  // pull in upstream MTEB fixes without waiting for an npm release.
+  // Two possible sources: a seed the user fetched with `obsidian-brain models
+  // fetch-seed` (in the config dir), and the copy bundled with this version.
+  // The newer one wins, judged by `$generatedAt` — a fetched seed is meant
+  // to bring in fixes ahead of a release, never to roll back to older data.
   const userPath = getUserSeedPath();
+  let user: unknown;
   if (existsSync(userPath)) {
     try {
-      parsed = JSON.parse(readFileSync(userPath, 'utf-8'));
+      user = JSON.parse(readFileSync(userPath, 'utf-8'));
     } catch (err) {
       const errMsg = (err as Error).message ?? 'parse error';
       logger.warn(
         `seed-loader: user-fetched seed at ${userPath} is invalid JSON — falling back to bundled (${errMsg})`,
         { userPath, error: errMsg },
       );
-      parsed = undefined;
     }
   }
+  const bundled = readBundledSeed();
 
-  // Priority 2: bundled npm-tarball copy at data/seed-models.json.
+  const choice = chooseSeed(user, bundled);
+  if (choice.source === 'bundled' && user !== undefined) {
+    logger.info(
+      `seed-loader: the fetched seed at ${userPath} is older than the one bundled with this version — using the bundled one. Delete that file, or run \`obsidian-brain models fetch-seed\` again once upstream has a newer seed.`,
+      { userPath, userGeneratedAt: generatedAtOf(user), bundledGeneratedAt: generatedAtOf(bundled) },
+    );
+  }
+  const parsed = choice.seed;
   if (parsed === undefined) {
-    try {
-      const req = createRequire(import.meta.url);
-      parsed = req('../../data/seed-models.json');
-    } catch (err) {
-      const errMsg = (err as Error).message ?? 'failed to load seed JSON';
-      logger.warn(
-        `seed-loader: ${errMsg} — proceeding without seed (HF live fetch will populate cache)`,
-        { error: errMsg },
-      );
-      return cached;
-    }
+    logger.warn('seed-loader: no seed JSON could be loaded — proceeding without seed (HF live fetch will populate cache)');
+    return cached;
   }
 
   if (!parsed || typeof parsed !== 'object') {
@@ -188,6 +186,39 @@ export function loadSeed(): Map<string, SeedEntry> {
     entries: kept,
   };
   return cached;
+}
+
+/** `$generatedAt` of a parsed seed file (ms since epoch), or 0 when absent. */
+export function generatedAtOf(seed: unknown): number {
+  const v = (seed as { $generatedAt?: unknown } | null | undefined)?.$generatedAt;
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/** The seed bundled with this version (`data/seed-models.json`), or undefined if it can't be read. */
+export function readBundledSeed(): unknown {
+  try {
+    return createRequire(import.meta.url)('../../data/seed-models.json');
+  } catch (err) {
+    const errMsg = (err as Error).message ?? 'failed to load seed JSON';
+    logger.warn(`seed-loader: bundled seed unavailable: ${errMsg}`, { error: errMsg });
+    return undefined;
+  }
+}
+
+/**
+ * Pick between a user-fetched seed and the bundled one: the user's when it's
+ * at least as new as the bundled seed (or there's no bundled seed), otherwise
+ * the bundled one.
+ */
+export function chooseSeed(
+  user: unknown,
+  bundled: unknown,
+): { seed: unknown; source: 'user' | 'bundled' | null } {
+  if (user !== undefined && (bundled === undefined || generatedAtOf(user) >= generatedAtOf(bundled))) {
+    return { seed: user, source: 'user' };
+  }
+  if (bundled !== undefined) return { seed: bundled, source: 'bundled' };
+  return { seed: undefined, source: null };
 }
 
 /** Diagnostic — exposed for `index_status` / CLI to surface freshness. */

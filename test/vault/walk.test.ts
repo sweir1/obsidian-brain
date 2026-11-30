@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { listVaultDir } from '../../src/vault/walk.js';
+import { listVaultDir, isAliasPath } from '../../src/vault/walk.js';
 import { collectMarkdownFiles, collectVaultFiles } from '../../src/vault/parser.js';
 
 /**
@@ -73,4 +73,22 @@ describe('walking a vault with symlinks', () => {
     const entries = await listVaultDir(vault, '', new Set());
     expect(entries.find((e) => e.name === 'Linked')).toEqual({ name: 'Linked', isDirectory: true, isFile: false });
   });
+
+  it('skips a symlink to a folder or note inside the vault (already indexed at its real path)', async () => {
+    symlinkSync(join(vault, 'Notes'), join(vault, 'Alias of Notes'), 'dir');
+    symlinkSync(join(vault, 'Notes/A.md'), join(vault, 'A again.md'));
+    expect(await collectMarkdownFiles(vault)).toEqual(['Notes/A.md']);
+  });
+
+  it('isAliasPath: second names through in-vault links are aliases; real and outside-linked paths are not', () => {
+    symlinkSync(join(vault, 'Notes'), join(vault, 'Alias of Notes'), 'dir');
+    symlinkSync(vault, join(vault, 'Notes/Loop'), 'dir');
+    symlinkSync(outside, join(vault, 'Linked'), 'dir');
+    expect(isAliasPath(vault, 'Notes/A.md')).toBe(false);
+    expect(isAliasPath(vault, 'Alias of Notes/A.md')).toBe(true);
+    expect(isAliasPath(vault, 'Notes/Loop/Notes/A.md')).toBe(true);
+    expect(isAliasPath(vault, 'Linked/Shared.md')).toBe(false);
+    expect(isAliasPath(vault, 'Does not exist.md')).toBe(false);
+  });
 });
+

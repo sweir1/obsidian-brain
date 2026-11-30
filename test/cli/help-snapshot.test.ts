@@ -213,9 +213,10 @@ describe('CLI help-text snapshots', () => {
                                  waiting for an npm release when MTEB ships an
                                  upstream fix. Writes to
                                  ~/.config/obsidian-brain/seed-models.json; the
-                                 seed-loader picks it up automatically over the
-                                 bundled package copy. Pass --check to validate the
-                                 download without writing.
+                                 seed-loader uses it instead of the bundled package
+                                 copy whenever it is newer (an older download is not
+                                 installed). Pass --check to validate the download
+                                 without writing.
         help [command]           display help for command
       "
     `);
