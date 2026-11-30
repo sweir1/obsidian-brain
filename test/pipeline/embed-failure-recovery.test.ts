@@ -87,16 +87,19 @@ describe('embedding failures', () => {
     expect(count('SELECT COUNT(*) AS n FROM failed_chunks')).toBe(0);
   });
 
-  it('does not retry chunks that are too long for the model on every pass', async () => {
+  it('does not retry chunks that never fit, even after splitting, on every pass', async () => {
     await new IndexPipeline(db, new FailingEmbedder(() => new Error('input length exceeds the context length'))).index(vault);
     const recorded = chunkFailures();
     expect(recorded).toBeGreaterThan(0);
+    const reasons = db.prepare('SELECT DISTINCT reason FROM failed_chunks').all() as Array<{ reason: string }>;
+    expect(reasons).toEqual([{ reason: 'too-long-unsplittable' }]);
 
     touch();
     const counting = new CountingEmbedder();
     await new IndexPipeline(db, counting).index(vault);
-    // Only the note-level vector is attempted again; the too-long chunks are skipped.
-    expect(counting.calls).toBe(1);
+    // The note is unchanged and every piece is already known not to fit:
+    // no embedder calls at all.
+    expect(counting.calls).toBe(0);
     expect(chunkFailures()).toBe(recorded);
   });
 

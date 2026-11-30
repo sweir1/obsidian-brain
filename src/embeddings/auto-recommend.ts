@@ -9,7 +9,9 @@
  *      "is this English?" rather than "is this Latin script?" — so Croatian,
  *      French, German, … vaults count as non-English, as do Korean, Greek,
  *      CJK, Cyrillic and every other non-Latin script.
- *   3. Picks 'english' or a multilingual preset.
+ *   3. Picks 'english' or a multilingual preset (`multilingual-ollama` when
+ *      Ollama already has a multilingual model pulled, else
+ *      `multilingual-quality`).
  *   4. Logs the rationale to stderr and returns the chosen preset name.
  *
  * The caller (bootstrap or server init) persists the result so subsequent
@@ -72,8 +74,11 @@ export async function autoRecommendPreset(
       preset = 'multilingual-ollama';
       rationale = `${language.reason}; Ollama reachable with a multilingual embedding model already pulled`;
     } else {
-      preset = 'multilingual';
-      rationale = language.reason;
+      // No Ollama: multilingual-e5-base (MTEB multi 59.0) over e5-small.
+      // It's a bigger one-time download (~280 MB vs ~135 MB) but retrieves
+      // better, and long notes embed fine on current transformers.js.
+      preset = 'multilingual-quality';
+      rationale = `${language.reason}; multilingual-quality is a larger download (~280 MB) than multilingual (~135 MB) but retrieves better`;
     }
   } else {
     preset = DEFAULT_PRESET;

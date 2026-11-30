@@ -1,11 +1,9 @@
 /**
  * Move / rename / delete `.md` files inside the vault.
  *
- * Ported from the move/delete paths in aaronsb/obsidian-mcp-plugin's
- * `ObsidianAPI` (`renameFile`, `deleteFile`). The aaronsb version relies on
- * `app.vault.rename` / `app.fileManager.trashFile`, which handle link-
- * rewriting and trash semantics for free. This standalone implementation
- * uses plain `fs` calls; inbound wiki-link rewriting on move is driven
+ * Inside Obsidian, `app.vault.rename` / `app.fileManager.trashFile` handle
+ * link-rewriting and trash semantics for free. This standalone
+ * implementation uses plain `fs` calls; inbound wiki-link rewriting on move is driven
  * eagerly by the `move_note` tool layer (`src/tools/move-note.ts`) using
  * the edge store + `rewriteWikiLinks` — this function itself only touches
  * the file being moved.

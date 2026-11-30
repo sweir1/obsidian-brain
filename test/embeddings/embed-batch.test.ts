@@ -38,7 +38,9 @@ describe('OllamaEmbedder.embedBatch', () => {
     const out = await e.embedBatch(texts, 'document');
 
     expect(fetchSpy).toHaveBeenCalledTimes(10);
-    expect(out.map((v) => v[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    // Vectors come back normalised; the ratio v[0]/v[1] still encodes n.
+    expect(out.map((v) => Math.round(v[0]! / v[1]!))).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    for (const v of out) expect(Math.hypot(...v)).toBeCloseTo(1, 5);
     expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(4);
   });
@@ -78,7 +80,9 @@ describe('OllamaEmbedder.embedBatch', () => {
     vi.stubGlobal('fetch', fetchSpy);
     const e = new OllamaEmbedder('http://ollama:11434', 'bge-m3', 3);
     const v = await e.embed('x');
-    expect(Array.from(v)).toEqual([1, 2, 3]);
+    // [1, 2, 3] normalised to unit length.
+    const n = Math.hypot(1, 2, 3);
+    Array.from(v).forEach((x, i) => expect(x).toBeCloseTo([1, 2, 3][i]! / n, 6));
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -18,7 +18,7 @@ Find notes by meaning (chunk-level semantic similarity) or by exact text (SQLite
 <!-- GENERATED:tool:search -->
 | Arg | Type | Description |
 |---|---|---|
-| `query` | string | Natural-language query or keyword phrase. |
+| `query` | string | Natural-language query or keyword phrase. Must not be blank. |
 | `mode` | `"hybrid"` \| `"semantic"` \| `"fulltext"`? | Default `hybrid`. Semantic-only queries chunk vectors; fulltext-only queries FTS5. |
 | `limit` | number? | Max results to return. Default 20. |
 | `unique` | `"notes"` \| `"chunks"`? | Default `"notes"` (one row per note). Set `"chunks"` for raw chunk rows with chunkHeading, chunkStartLine, chunkExcerpt. |
@@ -26,7 +26,7 @@ Find notes by meaning (chunk-level semantic similarity) or by exact text (SQLite
 
 The response is wrapped as `{data, context}` — `context.next_actions` suggests the most useful follow-up call (e.g. `read_note(top hit)`, `find_connections(top-3)`, or a simplified query retry on zero hits). Clients that ignore `context` keep working.
 
-`mode: 'hybrid' + unique: 'chunks'` returns chunk metadata (including `chunkHeading`, `chunkStartLine`, `chunkExcerpt`). FTS5 queries containing `-`, `:`, `/`, or parens are auto-phrase-quoted — a query like `foo-bar-baz` no longer crashes.
+`unique: 'chunks'` (with `hybrid` or `semantic`) returns chunk metadata (including `chunkHeading`, `chunkStartLine`, `chunkExcerpt`); `fulltext` is note-level only and ignores it. `chunkStartLine` is the line in the file, counting frontmatter — the same numbering `edit_note`'s `at_line` uses. FTS5 queries containing `-`, `:`, `/`, or parens are auto-phrase-quoted, so a query like `foo-bar-baz` works. A blank query is rejected.
 
 > *"Use `search` to find notes semantically about supply-chain tax."*
 
@@ -38,7 +38,7 @@ List notes, optionally filtered by directory, tag, or link-target status.
 | Arg | Type | Description |
 |---|---|---|
 | `directory` | string? | Restrict to notes under this subdirectory prefix. |
-| `tag` | string? | Restrict to notes containing this frontmatter tag. |
+| `tag` | string? | Restrict to notes with this tag, in frontmatter `tags` or inline as `#tag` in the body. A leading `#` is optional; matching is case-insensitive. |
 | `limit` | number? | Max results to return. Default 100. |
 | `includeStubs` | boolean? | Default `true`. Set `false` to exclude unresolved wiki-link targets. |
 <!-- /GENERATED:tool:list_notes -->
@@ -54,10 +54,34 @@ Read a note's metadata (and optionally its full body). Fuzzy-matches filenames, 
 |---|---|---|
 | `name` | string | Path, filename, or fuzzy match for the note to read. |
 | `mode` | `"brief"` \| `"full"`? | Default `"brief"` (metadata + linked-note titles). `"full"` adds the body + edge context. |
-| `maxContentLength` | number? | In `full` mode, max body chars before truncation. Default 2000. |
+| `maxContentLength` | number? | In `full` mode, max body characters per page. Default 24000. |
+| `offset` | number? | In `full` mode, body character offset to start reading from. Default 0. Pass the previous response's `nextOffset` to read the next page. |
+| `frontmatterKeys` | array? | Return only these frontmatter keys — e.g. ones listed in `frontmatterOmittedKeys` when a large frontmatter was trimmed. |
 <!-- /GENERATED:tool:read_note -->
 
-In `full` mode, the response includes `truncated: true` when the body exceeded `maxContentLength` and was sliced. Wrapped as `{data, context}` with `next_actions` hints — e.g. `create_note` for unresolved `[[links]]`, `find_connections` for outgoing neighbours.
+In `full` mode the body comes back one page at a time: up to `maxContentLength` characters (default 24,000) starting at `offset` (default 0). Each page ends on a line break when one falls in the last 20% of the window, and never splits an emoji or other surrogate pair. Alongside `content`, `data` carries:
+
+- `totalLength` — the full body length in characters.
+- `offset` — where this page starts (moved back one character if the requested offset fell inside a surrogate pair).
+- `nextOffset` — where the next page starts, or `null` when this page reaches the end.
+- `truncated` — `true` when more of the body remains.
+- `outgoingTotal` / `incomingTotal` — full edge counts, and `edgesTrimmed` — `true` when the `outgoing` / `incoming` lists were cut short (see below).
+
+When `truncated` is `true`, the first `context.next_actions` entry is the exact follow-up call, `read_note` with `offset` set to `nextOffset` (and the same `maxContentLength`, if you passed one), with a reason such as `Body truncated: call read_note with offset=23987 to read the rest (23987 of 60000 characters shown)`. Joining the pages in order reproduces the body exactly. An `offset` past the end returns empty `content` with `nextOffset: null`, not an error.
+
+The whole response, pretty-printed JSON included, stays under 45,000 characters, because Claude Code saves any MCP result over 50,000 characters to a file instead of showing it inline. If the page plus edges plus hints would go over, the `outgoing` / `incoming` lists are trimmed first (and the matching `context.state` link lists with them), then the body page shrinks — but not below 4,000 characters (or your `maxContentLength`, if smaller) while the frontmatter can be left out instead; either way `nextOffset` still points at the first character not returned. Passing a larger `maxContentLength` raises that limit to fit the page, up to 95,000 characters. `read_note` declares `anthropic/maxResultSizeChars: 100000` in its tool `_meta` so those larger pages also stay inline in Claude Code.
+
+Large frontmatter is capped in both modes. Dataview inline `key:: value` fields count as frontmatter, so a field-heavy note would otherwise repeat most of its body as metadata. When the frontmatter is over about 8,000 characters, only the keys that fit are returned, and `data` adds:
+
+- `frontmatterTrimmed` — `true`.
+- `frontmatterKeysTotal` — how many keys the note really has.
+- `frontmatterOmittedKeys` — the names of the keys left out (the list itself is capped at about 4,000 characters; `frontmatterOmittedKeysTruncated: true` when it was cut short).
+
+Pass `frontmatterKeys: ["key", …]` to get exactly those keys, with full values (still subject to the same cap).
+
+Pages after the first (`offset` > 0) don't repeat what page 1 returned: the `outgoing` / `incoming` lists come back empty with `edgesOmitted: true` (`outgoingTotal` / `incomingTotal` keep the real counts), and frontmatter over about 1,000 characters comes back as `{}` with `frontmatterOmitted: true` and `frontmatterKeysTotal`. None of these fields appear for an ordinary note.
+
+Brief mode stays under the same 45,000-character budget: when the edge lists are too long they are trimmed, and only then does `data` add `edgesTrimmed: true` with `outgoingTotal` / `incomingTotal`. Brief mode ignores `offset` and `maxContentLength`. Both modes are wrapped as `{data, context}` with `next_actions` hints, e.g. `create_note` for unresolved `[[links]]` and `find_connections` for outgoing neighbours.
 
 > *"Use `read_note` to open the note called 'Q4 planning' with `mode: 'full'`."*
 
@@ -65,7 +89,7 @@ In `full` mode, the response includes `truncated: true` when the body exceeded `
 
 ### `find_connections`
 
-N-hop link neighborhood around a note. Returns inbound + outbound links grouped by hop distance, optionally the full subgraph for visualization.
+N-hop link neighborhood around a note. Returns the notes it links to or is linked from, nearest first (`{id, title}` each), or the full subgraph (`{nodes, edges}`) for visualization.
 
 <!-- GENERATED:tool:find_connections -->
 | Arg | Type | Description |
@@ -89,22 +113,22 @@ Response is wrapped as `{data, context}` — `context.next_actions` suggests `de
       "last_connections_count": 7
     },
     "next_actions": [
-      { "description": "Cluster this neighbourhood via detect_themes" },
-      { "description": "Trace path from Epistemology.md to <furthest>.md via find_path_between" }
+      { "description": "Cluster these connections into themes", "tool": "detect_themes", "args": {}, "reason": "..." },
+      { "description": "Trace path from Epistemology.md to <furthest>", "tool": "find_path_between", "args": { "from": "Epistemology.md", "to": "<furthest>.md" }, "reason": "..." }
     ]
   }
 }
 ```
 
-- `context.state.last_connections_root` — the resolved-from path of the call (lets the client correlate follow-ups).
+- `context.state.last_connections_root` — the resolved path of the starting note (lets the client correlate follow-ups).
 - `context.state.last_connections_count` — neighbour count returned this call.
-- `context.next_actions[]` — list of single-sentence suggestions an LLM can route directly into the next tool call. Empty when no useful follow-up exists (zero neighbours, depth=1 on a single-edge note). Skipping `context` is always safe — `data` carries everything load-bearing.
+- `context.next_actions[]` — ready-to-run follow-up calls (`tool` + `args`, with a `description` and `reason`). `detect_themes` appears only for more than 10 neighbours; the list is empty when there are no neighbours. Skipping `context` is always safe — `data` carries everything load-bearing.
 
 > *"Use `find_connections` to show everything within 2 hops of `Epistemology.md`."*
 
 ### `find_path_between`
 
-Shortest link chain(s) between two notes. Optionally return their shared neighbors as well.
+Every link chain between two notes up to `maxDepth` hops (links followed in either direction), as `{paths}`. With `includeCommon: true` the response is `{paths, common}`, adding the notes both link to.
 
 <!-- GENERATED:tool:find_path_between -->
 | Arg | Type | Description |
@@ -129,7 +153,7 @@ Auto-detected topic clusters via [Louvain community detection](https://en.wikipe
 | `includeStubs` | boolean? = false | Default `false`. Set `true` to include unresolved wiki-link targets (`frontmatter._stub: true`) in cluster membership. Older cached community data may still carry stub-dominated clusters until the next reindex regenerates the community table. |
 <!-- /GENERATED:tool:detect_themes -->
 
-Each cluster carries `staleMembersFiltered` — cached `nodeIds` that no longer exist on disk and were filtered on this read; a positive value triggers live regeneration of `summary` so the two fields stay consistent. If the vault's overall Louvain modularity is `< 0.3`, the response wraps as `{clusters, warning, modularity}` — the clusters aren't clearly separable and may not reflect meaningful themes.
+Each cluster carries `staleMembersFiltered` — cached `nodeIds` that no longer exist on disk and were filtered on this read; a positive value triggers live regeneration of `summary` so the two fields stay consistent. When the graph is big enough to score (at least 3 notes and one link), the response is `{clusters, modularity}`; if modularity is below 0.3 it also carries a `warning` — the clusters aren't clearly separable and may not reflect meaningful themes. A graph too small to score returns the bare cluster array.
 
 > *"Use `detect_themes` to surface the main themes across my vault."*
 
@@ -150,6 +174,8 @@ Top notes by `influence` (PageRank over backlinks), `bridging` (betweenness cent
 > *"Use `rank_notes` with `metric: 'influence'` to list the top 10 most-linked-to notes."*
 
 ## Write
+
+The tools that change an existing note — `edit_note`, `link_notes` (it appends to the source note), `move_note` and `delete_note` — only act on a note named by its path, exact title (any case) or alias. A name that only partially matches a note (`Foo` when just `Foo Bar.md` exists) is refused with the candidates listed and a request for the exact path, including on `dryRun`. Read-only tools still accept partial names.
 
 ### `create_note`
 
@@ -177,8 +203,8 @@ Modify an existing note. Six modes: `append`, `prepend`, `replace_window` (find-
 <!-- GENERATED:tool:edit_note manual -->
 | Arg | Type | Description |
 |---|---|---|
-| `name` | string | Path or fuzzy match. |
-| `mode` | one of the six | Required. |
+| `name` | string | Path, exact title (any case) or alias. A partial-name match is refused (see [Write](#write)). |
+| `mode` | one of the six | Required unless `edits` is passed. |
 | `content` | string | New content (mode-dependent). |
 | `search` | string | For `replace_window`: the block of text to locate. |
 | `fuzzy` | boolean | For `replace_window`: tolerate whitespace + trailing punctuation drift. |
@@ -186,7 +212,7 @@ Modify an existing note. Six modes: `append`, `prepend`, `replace_window` (find-
 | `headingOp` | `"replace"` \| `"before"` \| `"after"` | For `patch_heading`. `replace` (default) replaces the section below the heading; `before` / `after` insert adjacent to the heading line. |
 | `scope` | `"section"` \| `"body"` | For `patch_heading replace`: `section` (default) consumes until the next same-or-higher heading or EOF; `body` stops at the first blank line. |
 | `headingIndex` | number | For `patch_heading` when the heading text appears more than once — 0-indexed top-to-bottom picker. Without it, multiple matches throw `MultipleMatchesError` listing each occurrence with line numbers. |
-| `line` / `lineOp` | | For `at_line`. |
+| `line` / `lineOp` | number / `"before"` \| `"after"` \| `"replace"` | For `at_line`. `line` is 1-indexed and counts from the top of the file, frontmatter included. `lineOp` defaults to `after` — it inserts after the line unless you pass `replace`. |
 | `key` / `value` / `valueJson` | | For `patch_frontmatter`. Use `valueJson` from clients that stringify tool params (e.g. `valueJson: 'null'` to clear a key, `valueJson: 'true'` for a real boolean, `valueJson: '42'` for a number). |
 <!-- /GENERATED:tool:edit_note -->
 
@@ -197,7 +223,9 @@ Modify an existing note. Six modes: `append`, `prepend`, `replace_window` (find-
 - `dryRun: true` → returns a unified diff + `previewId`; no file is mutated. Commit the preview with `apply_edit_preview({ previewId })`.
 - `edits: [...]` — bulk edit array applied atomically on a single file. All or nothing; error names the failing index if any edit fails.
 - `fuzzyThreshold: 0–1` on `replace_window` (default `0.7`). Higher = stricter match required.
-- `from_buffer: true` — on `replace_window` NoMatch, the proposed content is held in a buffer; retry via `from_buffer: true` retries with `fuzzy: true, fuzzyThreshold: 0.5`.
+- `from_buffer: true` — when a `replace_window` edit fails to match, its `search` and `content` are held in a buffer for 30 minutes; calling again with `from_buffer: true` retries them with `fuzzy: true, fuzzyThreshold: 0.5`.
+
+A real edit returns the vault-relative `path`, `mode`, `bytesWritten` and a `diff: {before, after}` (bulk `edits` return `editsApplied` instead of `diff`).
 
 > *"Use `edit_note` to append a 'Follow-ups' section to today's standup note."*
 
@@ -226,7 +254,7 @@ Add a wiki-link between two notes plus a "why this connects" context sentence pl
 <!-- GENERATED:tool:link_notes -->
 | Arg | Type | Description |
 |---|---|---|
-| `source` | string | Source note to add the link from (path or fuzzy match). |
+| `source` | string | Source note to add the link from. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on. |
 | `target` | string | Target note to link to (path, title, or new wiki-link ref). |
 | `context` | string | One-sentence explanation of why these notes are connected. |
 | `dryRun` | boolean? | If true, return the line that would be appended without writing. |
@@ -254,7 +282,7 @@ The note's index entry moves with the file in the same instant, keeping its link
 <!-- GENERATED:tool:move_note -->
 | Arg | Type | Description |
 |---|---|---|
-| `source` | string | Current path or fuzzy match of the note to move. |
+| `source` | string | Note to move. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on. |
 | `destination` | string | New vault-relative path (including `.md`). `.md` is appended automatically if omitted. |
 | `dryRun` | boolean? | If true, report what would be rewritten without mutating any files. |
 <!-- /GENERATED:tool:move_note -->
@@ -272,12 +300,12 @@ Delete a note. Requires `confirm: true` as a Zod-level guard.
 <!-- GENERATED:tool:delete_note -->
 | Arg | Type | Description |
 |---|---|---|
-| `name` | string | Path or fuzzy match of the note to delete. |
+| `name` | string | Note to delete. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on. |
 | `confirm` | true | Must literally be `true` to execute. Guards against accidental deletion. |
 | `dryRun` | boolean? | If true, report what would be deleted without removing any files. |
 <!-- /GENERATED:tool:delete_note -->
 
-When the delete removed inbound edges, the response is wrapped in a `{data, context: {next_actions}}` envelope suggesting `rank_notes({metric: 'influence', minIncomingLinks: 0})` as a follow-up to surface newly orphaned notes.
+When the deleted note had outgoing links (so notes it linked to may now be orphans), the response is wrapped in a `{data, context: {next_actions}}` envelope suggesting `rank_notes({metric: 'influence', minIncomingLinks: 0})` as a follow-up to surface newly orphaned notes.
 
 `dryRun: true` reports what would be deleted. Real deletes surface `deletedFromIndex.stubsPruned: N` when the deleted note's orphan-stub targets were cleaned up.
 
@@ -289,7 +317,7 @@ These tools **require the [companion plugin](plugin.md)** installed in your vaul
 
 ### `active_note`
 
-Returns the note currently open in Obsidian — path, cursor position, and selection range. Requires the companion plugin (any current release; major.minor must match the server per the plugin-alignment contract).
+Returns the note currently open in Obsidian — path, cursor position, and selection range. Requires the companion plugin; keep its major.minor version the same as the server's (see [Version compatibility](plugin.md#version-compatibility)).
 
 <!-- GENERATED:tool:active_note -->
 _No arguments._
@@ -338,7 +366,7 @@ Evaluate an Obsidian Bases `.base` file and return its rows.
 | `timeoutMs` | number? | HTTP timeout in ms (default 30000). The plugin evaluator itself cannot be cancelled; this just bounds how long this tool waits. |
 <!-- /GENERATED:tool:base_query -->
 
-Response shape: `{view, rows, total, executedAt}` — `total` is the pre-limit count; `rows` each contain `{file: {name, path}, ...projected columns}` with Dates flattened to ISO strings.
+Response shape: `{view, rows, total, executedAt}`, plus `groupBy` and `groups` for grouped views and `warnings` when a column couldn't be computed. `total` is the pre-limit count; each row has `file: {name, basename, path}` plus the view's `order:` columns, with dates as `YYYY-MM-DD` (no time) or ISO 8601.
 
 Requires:
 
@@ -346,7 +374,7 @@ Requires:
 2. Obsidian ≥ 1.10.0.
 3. The **Bases core plugin** enabled (Obsidian → Settings → Core plugins → Bases). Bases is first-party core Obsidian, not a community plugin.
 
-Supported expression subset: tree ops (`and` / `or` / `not`), comparisons (`==`, `!=`, `>`, `>=`, `<`, `<=`), leaf booleans (`&&`, `||`, `!`), `file.{name, path, folder, ext, size, mtime, ctime, tags}`, `file.hasTag(...)`, `file.inFolder(...)`, frontmatter dot-access. Arithmetic, method calls other than `hasTag`/`inFolder`, function calls (`today()`, `now()`, `date()`, `list()`, `link()`, `icon()`), regex literals, `formulas:`, `summaries:`, and `this` context all return 400 `unsupported_construct` errors — not yet shipped. Full subset + error reference: [Companion plugin → Bases](plugin.md#bases).
+Supported: global and per-view `filters:` (`and` / `or` / `not`), `note.` / `file.` / `formula.` properties, `formulas:`, comparisons, `&&` / `||` / `!`, arithmetic including date ± duration (`now() - "1 week"`), the functions `if`, `now`, `today`, `date`, `duration`, `number`, `list`, `min`, `max`, `file.hasTag` / `inFolder` / `hasLink` / `hasProperty` and the common string, number, list, date and object methods, plus the view's `order`, `sort`, `limit`, `groupBy` and `groupOrder`. `this`, regular expressions, list `filter` / `map` / `reduce` and display-only functions (`link`, `image`, `icon`, `html`, …) return 400 `unsupported_construct` naming the construct; `summaries:` is ignored. Full reference and error list: [Companion plugin → Bases](plugin.md#bases).
 
 > *"Use `base_query` on `Bases/Books.base` with view `active-books` to list everything I'm currently reading."*
 
@@ -354,7 +382,7 @@ Supported expression subset: tree ops (`and` / `or` / `not`), comparisons (`==`,
 
 ### `reindex`
 
-Force a full re-index. You rarely need this — the live watcher picks up file changes automatically. Fall back to `reindex` if your vault lives somewhere FSEvents/inotify can't observe (SMB, NFS), or after bulk edits outside Claude. A bare `reindex({})` call defaults `resolution` to `1.0`, re-runs Louvain community detection, and prunes orphan stubs.
+Force a full re-index. You rarely need this — the live watcher picks up file changes automatically. Fall back to `reindex` if your vault lives somewhere FSEvents/inotify can't observe (SMB, NFS), or after bulk edits outside Claude. A bare `reindex({})` call re-embeds changed notes, prunes orphan stubs, and re-runs Louvain community detection (at resolution `1.0`) only if something changed; pass `resolution` to force a rerun.
 
 <!-- GENERATED:tool:reindex -->
 | Arg | Type | Description |
@@ -387,17 +415,18 @@ _No arguments._
 
 Response fields:
 
-- `embeddingModel`, `embeddingDim`, `provider` — active embedder identity.
+- `embeddingModel`, `embeddingDim`, `provider` — active embedder identity. `embeddingDim` is `null` until the model has loaded (fresh index, or after a failed load — see `initError`).
 - `notesTotal`, `notesWithEmbeddings`, `notesNoEmbeddableContent`, `notesMissingEmbeddings`, `chunksTotal` — coverage counts. `notesNoEmbeddableContent` covers notes recorded with reason `'no-embeddable-content'` in `failed_chunks` (empty / frontmatter-only / sub-`minChunkChars` body), so `notesMissingEmbeddings` reflects only genuine failures, not the daily-note tail.
 - `summary` — one-line human-readable string ("X / Y notes indexed; Z have no embeddable content; W failed to embed"), so MCP clients can report status without conflating buckets.
-- `chunksSkippedInLastRun`, `failedChunks[]`, `failedChunksTotal` — fault-tolerant skip-log (`failed_chunks` table). Each `failedChunks` entry has `note`, `reason` (one of `too-long` / `embed-error` / `note-too-long` / `note-embed-error` / `no-embeddable-content`), `at` (epoch ms).
-- `advertisedMaxTokens`, `discoveredMaxTokens` — capacity bounds (`embedder_capability` table). `advertised` from the bundled seed / metadata-cache or from the tokenizer / `/api/show`; `discovered` shrinks if embed failures reveal a tighter ceiling, floored at `MIN_DISCOVERED_TOKENS=256` and reset to `advertised` at the start of every full reindex.
-- `prefixSource` — provenance of the active query/document prefixes. One of `'override'` (user set via `models override` / `models add`), `'seed'` (came from `data/seed-models.json`), `'metadata'` (live HF `config_sentence_transformers.json`), `'metadata-base'` (upstream `base_model`'s same JSON), `'readme'` (Tier 3 README fingerprinting), `'fallback'` (HF unreachable; safe defaults), `'none'` (symmetric — no prefix needed).
-- `overrideApplied` — boolean; true iff a user override at `~/.config/obsidian-brain/model-overrides.json` patched any of the resolved fields. Useful for diagnostics: distinguishes "the seed says X" from "the user overrode X to Y."
+- `chunksSkippedInLastRun`, `failedChunks[]`, `failedChunksTotal` — fault-tolerant skip-log (`failed_chunks` table). `failedChunksTotal` counts every row; `failedChunks` lists the 10 most recent. Each entry has `note`, `reason` (one of `too-long-unsplittable` — still too long for the model after six rounds of splitting, `embed-error`, or `no-embeddable-content`; indexes built by older versions can also show `too-long`, `note-too-long` or `note-embed-error` until the one-time index repair clears them), `at` (epoch ms).
+- `advertisedMaxTokens`, `discoveredMaxTokens` — capacity bounds (`embedder_capability` table). `advertised` from the bundled seed / metadata-cache or from the tokenizer / `/api/show`; `discovered` equals it (nothing lowers it any more — a chunk that's too long is split instead) and is reset to `advertised` at the start of every full reindex.
+- `indexRepair` — the one-time repair of indexes built by older versions: `{ done, notesPending, backup }`. `notesPending` counts notes it flagged that are still waiting to be re-chunked (0 when finished); `backup` is the path of the index backup, or `null` once the repair has finished and it's been removed.
+- `prefixSource` — provenance of the active query/document prefixes. One of `'override'` (user set via `models override` / `models add`), `'seed'` (came from `data/seed-models.json`), `'metadata'` (live HF `config_sentence_transformers.json`), `'metadata-base'` (upstream `base_model`'s same JSON), `'readme'` (Tier 3 README fingerprinting), `'fallback'` (HF unreachable; safe defaults), `'none'` (symmetric — no prefix needed). `null` until the model has loaded.
+- `overrideApplied` — boolean; true iff a user override at `~/.config/obsidian-brain/model-overrides.json` patched any of the resolved fields. Useful for diagnostics: distinguishes "the seed says X" from "the user overrode X to Y." `null` until the model has loaded.
 - `lastReindexReasons` — the bootstrap's stated reasons for any reindex on last boot (e.g. model switch, prefix-strategy version bump, schema migration).
 - `reindexInProgress` — boolean; true while a background reindex is running.
 - `embedderReady`, `initError` — live ctx state; any startup failure surfaces in `initError` as `"Name: message"`.
-- `warnings` — present only when there is something to act on: an array of `{ code, message }`. Today: `language_mismatch`, when at least 20% of sampled notes don't look English but the active model is English-only (the `english*` presets, bge-*-en, MiniLM, mdbr-leaf, nomic-embed-text v1/v1.5, mxbai-embed-large). The message says to set `EMBEDDING_PRESET=multilingual` (or `multilingual-ollama` / `multilingual-openai`).
+- `warnings` — present only when there is something to act on: an array of `{ code, message }`. Today: `language_mismatch`, when at least 20% of sampled notes don't look English but the active model is English-only (the `english*` presets, bge-*-en, MiniLM, mdbr-leaf, nomic-embed-text v1/v1.5, mxbai-embed-large). The message says to set `EMBEDDING_PRESET=multilingual-quality` (or `multilingual` / `multilingual-ollama` / `multilingual-openai`).
 
 > *"Use `index_status` to check whether semantic search is ready and see how many chunks were skipped in the last reindex."*
 
@@ -459,7 +488,7 @@ Response is wrapped as `{data, context}`:
 }
 ```
 
-`counts` and `bySeverity` always cover every finding; `findings.<check>.items` is capped at `limit` per check (`truncated: true` when capped). `context.next_actions` suggests at most one fix per check: `reindex` for drift, `create_note` for the missing note linked from the most notes (missing attachments get no hint — no tool writes binary files), `read_note` (full mode) on the target of the first broken anchor so you can pick the right heading, `link_notes` for an orphan (you supply `target` + `context`), `move_note` to rename one of a duplicate-name group (you supply `destination`). There is no auto-fix mode.
+`counts` and `bySeverity` always cover every finding; `findings.<check>.items` is capped at `limit` per check (`truncated: true` when capped). `context.next_actions` suggests at most one fix per check: `reindex` for drift, `create_note` for the missing note linked from the most notes (missing attachments get no hint — no tool writes binary files), `read_note` (full mode) on the target of the first broken anchor so you can pick the right heading, `search` on an orphan's title to find notes to connect it to with `link_notes`, and `move_note` to rename one of a duplicate-name group, with a free `destination` that adds the folder name. There is no auto-fix mode.
 
 If the index is empty because the embedding model is still loading on first run, the tool returns the same `{status: "preparing"}` envelope as `search`. While a reindex is in flight (or the embedder is still loading on a later boot), the report carries an `indexWarning` — expect transient `index_drift` findings until catch-up finishes.
 
@@ -471,24 +500,26 @@ Limitations: `broken_anchors` reads the body as indexed, so a heading added on d
 
 ## Capability matrix
 
-| Tool | Works offline | Needs plugin | Writes to vault |
-|---|:-:|:-:|:-:|
-| `search` | ✅ | — | — |
-| `list_notes` | ✅ | — | — |
-| `read_note` | ✅ | — | — |
-| `find_connections` | ✅ | — | — |
-| `find_path_between` | ✅ | — | — |
-| `detect_themes` | ✅ | — | — |
-| `rank_notes` | ✅ | — | — |
-| `create_note` | ✅ | — | ✅ |
-| `edit_note` | ✅ | — | ✅ |
-| `apply_edit_preview` | ✅ | — | ✅ |
-| `link_notes` | ✅ | — | ✅ |
-| `move_note` | ✅ | — | ✅ |
-| `delete_note` | ✅ | — | ✅ |
-| `active_note` | — | ✅ | — |
-| `dataview_query` | — | ✅ + Dataview community plugin | — |
-| `base_query` | — | ✅ + Obsidian ≥ 1.10.0 + Bases core plugin | — |
-| `reindex` | ✅ | — | — |
-| `index_status` | ✅ | — | — |
-| `vault_health` | ✅ | — | — |
+The last column is what each tool advertises as MCP tool annotations in `tools/list` (`readOnlyHint`, `destructiveHint`, `idempotentHint`; `openWorldHint` is `false` for all 19, since the plugin tools only talk to your own Obsidian on localhost). Clients can use them to decide which calls need confirmation. "Destructive" means the tool can overwrite or remove existing content (`move_note` counts because it rewrites links in other notes); "additive" means it only adds. Every read-only tool is idempotent.
+
+| Tool | Works offline | Needs plugin | Writes to vault | MCP annotations |
+|---|:-:|:-:|:-:|---|
+| `search` | ✅ | — | — | read-only |
+| `list_notes` | ✅ | — | — | read-only |
+| `read_note` | ✅ | — | — | read-only |
+| `find_connections` | ✅ | — | — | read-only |
+| `find_path_between` | ✅ | — | — | read-only |
+| `detect_themes` | ✅ | — | — | read-only |
+| `rank_notes` | ✅ | — | — | read-only |
+| `create_note` | ✅ | — | ✅ | writes, additive |
+| `edit_note` | ✅ | — | ✅ | writes, destructive |
+| `apply_edit_preview` | ✅ | — | ✅ | writes, destructive |
+| `link_notes` | ✅ | — | ✅ | writes, additive |
+| `move_note` | ✅ | — | ✅ | writes, destructive |
+| `delete_note` | ✅ | — | ✅ | writes, destructive |
+| `active_note` | — | ✅ | — | read-only |
+| `dataview_query` | — | ✅ + Dataview community plugin | — | read-only |
+| `base_query` | — | ✅ + Obsidian ≥ 1.10.0 + Bases core plugin | — | read-only |
+| `reindex` | ✅ | — | — | writes the index only, idempotent |
+| `index_status` | ✅ | — | — | read-only |
+| `vault_health` | ✅ | — | — | read-only |

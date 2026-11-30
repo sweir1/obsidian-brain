@@ -11,35 +11,56 @@ For architecture context (how the indexer, SQLite cache, and MCP server fit toge
 
 ## Contents
 
+**Install and startup**
+
 - [Connector has no tools available in Claude Desktop](#connector-has-no-tools-available-in-claude-desktop)
 - [Client shows "Connected" but no tools, and the crash log says `write EPIPE`](#client-shows-connected-but-no-tools-and-the-crash-log-says-write-epipe)
-- [ERR_DLOPEN_FAILED: NODE_MODULE_VERSION mismatch](#err_dlopen_failed-node_module_version-mismatch)
 - [Install fails compiling better-sqlite3 (node-gyp / Python / make errors)](#install-fails-compiling-better-sqlite3-node-gyp-python-make-errors)
-- [Vault path not configured](#vault-path-not-configured)
+- [ERR_DLOPEN_FAILED: NODE_MODULE_VERSION mismatch](#err_dlopen_failed-node_module_version-mismatch)
+- [`VAULT_PATH is not set`](#vault_path-is-not-set)
 - [First run very slow or appears to hang](#first-run-very-slow-or-appears-to-hang)
-- [Index stale after a manual edit outside Claude](#index-stale-after-a-manual-edit-outside-claude)
-- [tools/call returns "No node found matching X"](#toolscall-returns-no-node-found-matching-x)
-- [tools/call returns "Ambiguous name X. Candidates: ..."](#toolscall-returns-ambiguous-name-x-candidates)
+- [Claude Desktop / Jan can't find node or npx](#claude-desktop-jan-cant-find-node-or-npx)
+- [macOS: vault reads fail or the embedding-model download hangs silently](#macos-vault-reads-fail-or-the-embedding-model-download-hangs-silently)
+- [npx is launching an old version](#npx-is-launching-an-old-version)
+- [The embedding-model cache looks corrupt](#the-embedding-model-cache-looks-corrupt)
+- [Server crashes silently — no error in the MCP log](#server-crashes-silently-no-error-in-the-mcp-log)
 - [Transport closed in Jan only (Claude Desktop works fine)](#transport-closed-in-jan-only-claude-desktop-works-fine)
+- [tools/list returns -32603 Cannot read properties of undefined (reading '_zod')](#toolslist-returns-32603-cannot-read-properties-of-undefined-reading-_zod)
+
+**Indexing and search**
+
+- [Index stale after a manual edit outside Claude](#index-stale-after-a-manual-edit-outside-claude)
+- [Race condition: edit appears in Claude but not in search for 30 min](#race-condition-edit-appears-in-claude-but-not-in-search-for-30-min)
+- [Watcher not firing](#watcher-not-firing)
 - [launchd job not re-indexing](#launchd-job-not-re-indexing)
 - [systemd timer not firing](#systemd-timer-not-firing)
 - [SQLite index corrupted or weird schema errors](#sqlite-index-corrupted-or-weird-schema-errors)
 - [Embeddings look wrong or search returns irrelevant results](#embeddings-look-wrong-or-search-returns-irrelevant-results)
 - [index_status reports a large notesMissingEmbeddings count](#index_status-reports-a-large-notesmissingembeddings-count)
 - [After upgrading, semantic search returns {status: "preparing"} for a few minutes](#after-upgrading-semantic-search-returns-status-preparing-for-a-few-minutes)
-- [Cached model metadata is stale](#cached-model-metadata-is-stale)
-- [tools/list returns -32603 Cannot read properties of undefined (reading '_zod')](#toolslist-returns-32603-cannot-read-properties-of-undefined-reading-_zod)
-- [Race condition: edit appears in Claude but not in search for 30 min](#race-condition-edit-appears-in-claude-but-not-in-search-for-30-min)
-- [Watcher not firing](#watcher-not-firing)
+- [After upgrading, some notes are re-embedded (index repair)](#after-upgrading-some-notes-are-re-embedded-index-repair)
 - [Embedding dimension mismatch error on startup](#embedding-dimension-mismatch-error-on-startup)
-- [Collecting MCP server logs](#collecting-mcp-server-logs)
-- [Tool calls hang for 4 minutes then time out client-side](#tool-calls-hang-for-4-minutes-then-time-out-client-side)
-- [Server crashes silently — no error in the MCP log](#server-crashes-silently-no-error-in-the-mcp-log)
-- [Ollama BYOM model not pulling (custom `EMBEDDING_MODEL`)](#ollama-byom-model-not-pulling-custom-embedding_model)
-- [llama.cpp / LM Studio / OpenAI-compatible server: search stays "preparing" or errors](#llamacpp-lm-studio-openai-compatible-server-search-stays-preparing-or-errors)
-- ["Failed to parse GITHUB_REGISTRIES_PROXY" in CI runs](#failed-to-parse-github_registries_proxy-in-ci-runs)
+- [`index_status` shows a `language_mismatch` warning](#index_status-shows-a-language_mismatch-warning)
 - [Running multiple MCP clients against the same vault](#running-multiple-mcp-clients-against-the-same-vault)
 - [Ghost entries in detect_themes after deleting a note](#ghost-entries-in-detect_themes-after-deleting-a-note)
+
+**Embedding models and providers**
+
+- [Cached model metadata is stale](#cached-model-metadata-is-stale)
+- [Wrong query/document prefix shipped upstream](#wrong-querydocument-prefix-shipped-upstream-and-you-dont-want-to-wait-for-an-npm-release)
+- [Ollama: I ran `ollama pull` and now retrieval feels worse](#ollama-i-ran-ollama-pull-and-now-retrieval-feels-worse)
+- [Wanting to register a model that MTEB doesn't track](#wanting-to-register-a-model-that-mteb-doesnt-track)
+- [Ollama BYOM model not pulling (custom `EMBEDDING_MODEL`)](#ollama-byom-model-not-pulling-custom-embedding_model)
+- [llama.cpp / LM Studio / OpenAI-compatible server: search stays "preparing" or errors](#llamacpp-lm-studio-openai-compatible-server-search-stays-preparing-or-errors)
+
+**Tool calls**
+
+- [tools/call returns `No note found matching "X"`](#toolscall-returns-no-note-found-matching-x)
+- [tools/call returns `Multiple notes match "X"`](#toolscall-returns-multiple-notes-match-x)
+- [A tool that changes the vault refuses a partial name](#a-tool-that-changes-the-vault-refuses-a-partial-name)
+- [Claude only sees part of a long note](#claude-only-sees-part-of-a-long-note)
+- [Collecting MCP server logs](#collecting-mcp-server-logs)
+- [Tool calls hang for 4 minutes then time out client-side](#tool-calls-hang-for-4-minutes-then-time-out-client-side)
 - [dataview_query returns "Dataview plugin not installed"](#dataview_query-returns-dataview-plugin-not-installed)
 - [dataview_query requires companion plugin v0.2.0+](#dataview_query-requires-companion-plugin-v020)
 - [dataview_query timed out but the query still runs in Obsidian](#dataview_query-timed-out-but-the-query-still-runs-in-obsidian)
@@ -48,7 +69,10 @@ For architecture context (how the indexer, SQLite cache, and MCP server fit toge
 - [A write tool refuses a path ("uses ..", "outside the vault", "hidden folder")](#a-write-tool-refuses-a-path-uses-outside-the-vault-hidden-folder)
 - [`move_note` says the destination "already exists"](#move_note-says-the-destination-already-exists)
 - [`edit_note` says the frontmatter "isn't valid YAML"](#edit_note-says-the-frontmatter-isnt-valid-yaml)
-- [`index_status` shows a `language_mismatch` warning](#index_status-shows-a-language_mismatch-warning)
+
+**Other**
+
+- ["Failed to parse GITHUB_REGISTRIES_PROXY" in CI runs](#failed-to-parse-github_registries_proxy-in-ci-runs)
 - [Still stuck?](#still-stuck)
 
 ---
@@ -57,15 +81,15 @@ For architecture context (how the indexer, SQLite cache, and MCP server fit toge
 
 **Summary.** The connector is listed and enabled, but the tools palette is empty.
 
-**Cause.** The server process started (so Claude Desktop shows it as connected) but its first `tools/list` response threw. The most common reason is a stale `dist/` directory compiled against a different version of Zod or of the internal schema module than what is now on disk.
+**Cause.** The server process started (so Claude Desktop shows it as connected) but its first `tools/list` response threw. If you run from a source clone, the most common reason is a stale `dist/` directory compiled against a different version of Zod or of the internal schema module than what is now on disk. With `npx`, it's usually a half-updated package in npm's cache.
 
-**Fix.**
+**Fix.** From a source clone, rebuild:
 
 ```bash
 npm run build
 ```
 
-Then fully quit Claude Desktop with Cmd-Q (closing the window is not enough; the background process keeps running) and relaunch. If tools still do not appear, read the real error from the Claude Desktop MCP log:
+With `npx`, clear its cache instead: `rm -rf ~/.npm/_npx`. Then fully quit Claude Desktop with Cmd-Q (closing the window is not enough; the background process keeps running) and relaunch. If tools still do not appear, read the real error from the Claude Desktop MCP log:
 
 ```bash
 tail -n 200 ~/Library/Logs/Claude/mcp-server-obsidian-brain.log
@@ -160,19 +184,18 @@ Then re-run the rebuild command above. To avoid this happening again, prefer the
 
 ---
 
-## Vault path not configured
+## `VAULT_PATH is not set`
 
-**Summary.** The server aborts on startup with `Vault path not configured`.
+**Summary.** The server or a CLI command stops on startup with `VAULT_PATH is not set. Tell obsidian-brain where your Obsidian vault lives.`
 
 **Cause.** The `VAULT_PATH` environment variable is not set in the server's process environment.
 
 **Fix.** Provide it via one of:
 
-- Export in the shell that launches the server: `export VAULT_PATH=/path/to/vault`.
-- Add `VAULT_PATH=/path/to/vault` to a `.env` file in the project root.
 - Set it in the `env` block of your MCP client config (see the JSON snippet above).
+- For the CLI, export it in the shell or put it before the command: `VAULT_PATH=/path/to/vault obsidian-brain index`.
 
-`KG_VAULT_PATH` is also accepted as a legacy alias and takes precedence if both are set.
+`KG_VAULT_PATH` is also accepted as a legacy alias; if both are set, `VAULT_PATH` wins. obsidian-brain doesn't read `.env` files, so the variable has to be in the process environment.
 
 ---
 
@@ -180,15 +203,9 @@ Then re-run the rebuild command above. To avoid this happening again, prefer the
 
 **Summary.** The first invocation of any tool takes a minute or more before returning, or the CLI appears frozen.
 
-**Cause.** On first use, the default embedding model (`bge-small-en-v1.5` at ~34 MB; other presets range from 22 MB `english-fast` to 118 MB `multilingual`) is downloaded into `DATA_DIR/models/`. No progress is printed to stdout because stdout is the MCP transport.
+**Cause.** On first use, the default embedding model (`bge-small-en-v1.5` at ~34 MB; the other built-in transformers.js presets range from 22 MB `english-fast` to ~280 MB `multilingual-quality`) is downloaded into the transformers.js model cache: `TRANSFORMERS_CACHE` or `HF_HOME` if either is set, otherwise the `.cache/` folder inside the installed `@huggingface/transformers` package (`node_modules/@huggingface/transformers/.cache/`; with `npx` that's inside npm's `_npx` cache). No progress is printed to stdout because stdout is the MCP transport.
 
-**Fix.** Wait. Subsequent runs reuse the cached model and start in well under a second. If the download actually failed (network dropped, disk full, etc.) delete the partial download and retry:
-
-```bash
-rm -rf "$DATA_DIR/models"
-```
-
-The next run will re-download cleanly.
+**Fix.** Wait. Subsequent runs reuse the cached model and start in well under a second. If the download actually failed (network dropped, disk full, etc.) delete the partial download and retry — see [The embedding-model cache looks corrupt](#the-embedding-model-cache-looks-corrupt) for where the cache lives. The next run will re-download cleanly.
 
 ---
 
@@ -210,23 +227,33 @@ cd /absolute/path/to/obsidian-brain && VAULT_PATH=/path/to/vault node dist/cli/i
 
 ---
 
-## tools/call returns "No node found matching X"
+## tools/call returns `No note found matching "X"`
 
-**Summary.** Tools are listed, but calling one with a name argument returns `No node found matching "X"`.
+**Summary.** Tools are listed, but calling one with a name argument returns `No note found matching "X"`.
 
-**Cause.** The fuzzy name resolver could not match the string you passed to any known note.
+**Cause.** Nothing in the index matches the name. A note is found by its vault-relative path, its exact title or file name, its title in any letter case, one of its `aliases`, or (for read-only tools) part of its title. A note that isn't indexed yet — just created outside Claude, or in an excluded folder — isn't found either.
 
-**Fix.** Try the exact filename (case sensitive, including folder prefix if the note lives in a subfolder). If you are not sure of the exact name, call `search` first and pass the result's `id` field to `read_note`. IDs always resolve unambiguously.
+**Fix.** Call `search` or `list_notes` first and pass the result's `id` (the vault-relative path, such as `Projects/Plan.md`). Paths always resolve to exactly one note. If the note is new, see [Index stale after a manual edit outside Claude](#index-stale-after-a-manual-edit-outside-claude).
 
 ---
 
-## tools/call returns "Ambiguous name X. Candidates: ..."
+## tools/call returns `Multiple notes match "X"`
 
-**Summary.** The tool rejects your input and lists two or more candidate notes.
+**Summary.** The tool rejects your input with `Multiple notes match "X". Please be more specific.` and lists up to 10 candidate notes.
 
-**Cause.** Multiple notes fuzzy-match the name you supplied.
+**Cause.** The name has no exact match, and several notes match it in another way (different letter case, an alias, or part of their title).
 
-**Fix.** Pass one of the `id` values from the candidate list instead of the short name. For example, pass `Concepts/Widget Theory.md` rather than `Widget` if both `Concepts/Widget Theory.md` and `Projects/Widget Launch.md` were listed as candidates.
+**Fix.** Pass one of the paths from the candidate list instead of the short name. For example, pass `Concepts/Widget Theory.md` rather than `Widget` if both `Concepts/Widget Theory.md` and `Projects/Widget Launch.md` were listed as candidates.
+
+---
+
+## A tool that changes the vault refuses a partial name
+
+**Summary.** `delete_note`, `move_note`, `edit_note` or `link_notes` fails with `No note is named "X" — it only partially matches. Did you mean: …`.
+
+**Cause.** Tools that change the vault never act on a note found only by part of its title, even when just one note matches. Otherwise deleting `Foo` after `Foo.md` was already gone would delete `Foo Bar.md`. They still accept a path, an exact title or file name, a title in any letter case, or an alias. Read-only tools such as `read_note` still accept partial names.
+
+**Fix.** Pass the exact path from the list in the error (for example `Projects/Foo Bar.md`).
 
 ---
 
@@ -290,13 +317,13 @@ See [systemd.md](./systemd.md) for the full unit file templates.
 
 **Cause.** Rare but possible after a crash or power loss mid-write. Can also occur if you rolled back to an older server build whose migrations do not match the on-disk schema.
 
-**Fix.** Delete the data directory and reindex:
+**Fix.** Quit your MCP client, delete the data directory, and restart:
 
 ```bash
-rm -rf "$DATA_DIR"
+rm -rf "${DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/obsidian-brain}"
 ```
 
-Default locations: `$HOME/.local/share/obsidian-brain` on Linux, `$HOME/Library/Application Support/obsidian-brain` on macOS, or whatever `DATA_DIR` points at if you set it explicitly. You will lose the SQLite cache but not any vault content; the next run will rebuild the cache from your notes.
+The data directory is `DATA_DIR` if you set it, otherwise `$XDG_DATA_HOME/obsidian-brain`, otherwise `~/.local/share/obsidian-brain` — on macOS too. You will lose the SQLite index but not any vault content; the next run rebuilds it from your notes.
 
 ---
 
@@ -306,7 +333,7 @@ Default locations: `$HOME/.local/share/obsidian-brain` on Linux, `$HOME/Library/
 
 **Cause.** Three common reasons:
 
-1. **Stale prefix cache (most common cause for negative scores).** Vaults indexed before the bundled-seed mechanism existed, or vaults whose `embedder_capability` cache was populated by the embedder-probe-fallback path (HF unreachable + embedder loaded), can have rows with `query_prefix = NULL`. Asymmetric models (BGE/E5/mdbr-leaf-ir, the default `english-fast`) then embed both queries and documents with no prefix, sending them to different regions of the latent space than the model was trained for — cosine similarities collapse to near-zero or negative. **The current release self-heals this on next boot**: the resolver detects the stale row, promotes the bundled-seed prefixes over it, and triggers a one-time reindex (look for `embedding model X uses different query/document prefixes than before — re-embedding for accurate search` in stderr). If you want to force the rewrite without restarting, run `obsidian-brain models refresh-cache` (see "Cached model metadata is stale" below).
+1. **Stale prefix cache (most common cause for negative scores).** Vaults indexed before the bundled-seed mechanism existed, or vaults whose `embedder_capability` cache was populated by the embedder-probe-fallback path (HF unreachable + embedder loaded), can have rows with `query_prefix = NULL`. Asymmetric models (BGE/E5/mdbr-leaf-ir, including the default `english` preset) then embed both queries and documents with no prefix, sending them to different regions of the latent space than the model was trained for — cosine similarities collapse to near-zero or negative. **The current release self-heals this on next boot**: the resolver detects the stale row, promotes the bundled-seed prefixes over it, and triggers a one-time reindex (look for `embedding model X uses different query/document prefixes than before — re-embedding for accurate search` in stderr). If you want to force the rewrite without restarting, run `obsidian-brain models refresh-cache` (see "Cached model metadata is stale" below).
 2. The embedding model's notion of semantic similarity does not match what you actually want (this happens often with short or jargon-heavy queries).
 3. Your vault is mostly empty or stub notes, so there is not enough signal for embedding-based retrieval to work well.
 
@@ -330,7 +357,7 @@ EMBEDDING_MODEL=Xenova/bge-base-en-v1.5 obsidian-brain server
 EMBEDDING_PROVIDER=ollama EMBEDDING_MODEL=nomic-embed-text obsidian-brain server
 ```
 
-On the next startup the server logs a single reason line ("Embedding model changed: X(d) → Y(d'). Auto-reindexing.") and rebuilds per-chunk embeddings. See [Architecture → Why local embeddings](./architecture.md#why-local-embeddings) for the bootstrap flow.
+On the next startup the server logs a single reason line (`embedding model changed: X → Y — re-embedding all notes`) and rebuilds per-chunk embeddings. See [Architecture → Why local embeddings](./architecture.md#why-local-embeddings) for the bootstrap flow.
 
 ---
 
@@ -342,20 +369,57 @@ On the next startup the server logs a single reason line ("Embedding model chang
 
 **Fix.** Upgrade to a current release. The indexer now synthesises a fallback chunk from `title + tags + scalar frontmatter values + first 5 wikilink/embed targets` so daily notes etc. stay searchable by name. Notes with literally nothing to embed (no title, no frontmatter, no body) are recorded once in `failed_chunks` with reason `no-embeddable-content` and surfaced as a distinct bucket in `index_status`. After the next reindex, `notesNoEmbeddableContent` will show the count of structurally-unembeddable notes and `notesMissingEmbeddings` will reflect only genuine failures (typically <5% of any normal vault).
 
+**Another cause: chunks that were "too long".** Older releases skipped a chunk the model rejected as too long, and transformers.js silently ignored the end of chunks that went over its limit (tables, LaTeX and CJK text pack in more tokens than the size estimate assumed). Current releases measure chunks with the model's tokenizer, split any chunk that's too long and retry, and the one-time [index repair](#after-upgrading-some-notes-are-re-embedded-index-repair) re-chunks notes affected before the upgrade. A chunk still listed with reason `too-long-unsplittable` didn't fit even after six rounds of splitting — usually one enormous unbroken line, such as pasted base64.
+
 **Another cause: the embedding server was down during a reindex.** In older releases, an Ollama or OpenAI-compatible server that refused connections wasn't recognised as down, so every chunk was recorded as failed — and then never retried once the server was back. Current releases stop indexing when the server can't be reached and re-embed any chunk without a vector on the next pass, so this clears by itself after one reindex with the server running.
 
 ---
 
 ## After upgrading, semantic search returns `{status: "preparing"}` for a few minutes
 
-**Summary.** After an `npx obsidian-brain@latest` upgrade, the next boot does a one-time auto-reindex.
+**Summary.** After an `npx obsidian-brain@latest` upgrade, the next boot re-embeds the whole vault once.
 
-**Cause.** Several past releases shipped one-time auto-reindex triggers:
+**Cause.** The server re-embeds everything when what built the stored vectors no longer matches the current setup. It logs the reason on startup, and `index_status` repeats it under `lastReindexReasons`. The usual ones after an upgrade:
 
-- The `english-fast` preset uses `MongoDB/mdbr-leaf-ir` (22 MB, 768d post-Dense projection, asymmetric mxbai-style query prefix). If your vault was previously embedded with a different `english-fast` model, the next boot auto-detects the change and re-embeds once.
-- A schema bump that added seven metadata-cache columns to `embedder_capability`. The migration is additive (nullable columns, ALTER TABLE), so existing data is preserved — but the schema-version bump itself triggers a reindex reason on the boot that performs the migration.
+- `embedding model changed: X → Y` — the preset you use now points at a different model. For example, `english-fast` used to be `Xenova/paraphrase-MiniLM-L3-v2` and is now `MongoDB/mdbr-leaf-ir`.
+- `embedding model X uses different query/document prefixes than before` — the model's query or document prefix was corrected.
+- `internal data layout updated` — a release changed how the index is stored.
 
-**Fix.** No action required. Semantic search returns `{status: "preparing"}` during the rebuild; fulltext search and every non-semantic tool work throughout. Typical 3000-note vault re-embeds in 5–15 minutes. If you want to pin the old `english-fast` model explicitly, set `EMBEDDING_MODEL=Xenova/paraphrase-MiniLM-L3-v2` to override the preset.
+**Fix.** No action required. Semantic search returns `{status: "preparing"}` during the rebuild; full-text search and every non-semantic tool work throughout. A 3,000-note vault typically re-embeds in 5–15 minutes. To keep an older preset's model, set it explicitly with `EMBEDDING_MODEL` (for example `EMBEDDING_MODEL=Xenova/paraphrase-MiniLM-L3-v2`).
+
+---
+
+## After upgrading, some notes are re-embedded (index repair)
+
+**Summary.** On the first start after an upgrade, the log shows `index repair: …` lines and a few notes are re-indexed in the background.
+
+**Cause.** A one-time repair fixes what older versions left in the index:
+
+- chunks whose end the model never read (they were over its token limit), chunks skipped as "too long", chunks sized to a long-context model's whole window, and short closing paragraphs of long sections that were left out — those notes are re-chunked, and only their new pieces are embedded; every other chunk keeps its stored vector;
+- chunk line numbers counted from after the frontmatter, so search's `chunkStartLine` didn't match the file — corrected in place, reading the notes but not re-chunking or embedding them;
+- vectors that weren't normalised (Ollama's embeddings endpoint returns raw vectors, which skewed search ranking) — normalised in place, no embedding;
+- each note's overall vector — rebuilt from its chunk vectors, no embedding.
+
+Your notes are only read, never written. The index is backed up first (`kg.db.before-repair-v1.bak` next to it, removed once the repair has finished), each note is repaired in one transaction, and a crash or quit resumes where it stopped. The repair runs once; tools keep working while it does, and `index_status` shows its progress under `indexRepair`.
+
+**Check before or after.**
+
+```bash
+obsidian-brain index --check-repairs   # what it would change, and roughly how many embeddings — repairs nothing
+obsidian-brain index --run-repairs     # run it again on purpose, then index
+```
+
+**Rolling back.** The index stays readable by older versions. If you go back to an older version **and use Ollama**, rebuild once with `obsidian-brain index --drop`: older versions store new Ollama vectors unnormalised while the repaired ones are normalised, and mixing the two skews ranking. (The `reindex` tool isn't enough — it only re-embeds notes that changed.)
+
+---
+
+## Claude only sees part of a long note
+
+**Summary.** `read_note` returns the first part of a long note with `truncated: true`.
+
+**Cause.** That's by design. Full mode returns the body in pages of up to 24,000 characters, and keeps the whole response under 45,000 characters so it always shows inline in Claude Code (which saves results over 50,000 characters to a file instead). Each response gives `totalLength` and `nextOffset`, and `context.next_actions` holds the exact call for the next page, so Claude normally keeps reading on its own.
+
+**Fix.** Ask Claude to read the rest, or to call `read_note` with `offset` set to `nextOffset`. For bigger pages pass `maxContentLength` (responses can then grow to about 95,000 characters). `read_note` tells Claude Code it may return up to 100,000 characters, so those pages still show inline: for a tool that declares a size like this, Claude Code checks text results against it instead of `MAX_MCP_OUTPUT_TOKENS`.
 
 ---
 
@@ -412,7 +476,7 @@ npx obsidian-brain models override <model-id> \
 npx obsidian-brain models refresh-cache --model <model-id>
 ```
 
-Both files live in `~/.config/obsidian-brain/` (or `$XDG_CONFIG_HOME/obsidian-brain/`, or `$OBSIDIAN_BRAIN_CONFIG_DIR`, or `%APPDATA%/obsidian-brain/` on Windows). The override file is a flat JSON dict keyed on model id — easy to share via dotfiles. The prefix-strategy hash in `bootstrap.ts` automatically detects the changed prefix and triggers a one-time re-embed of the vault on next boot. See `docs/cli.md` for the full `models override` flag reference.
+Both files live in `~/.config/obsidian-brain/` (or `$XDG_CONFIG_HOME/obsidian-brain/`, or `$OBSIDIAN_BRAIN_CONFIG_DIR`, or `%APPDATA%/obsidian-brain/` on Windows). The override file is a flat JSON dict keyed on model id — easy to share via dotfiles. On the next boot the server notices the changed prefix and re-embeds the vault once. See the [CLI reference](cli.md) for every `models override` flag.
 
 ---
 
@@ -420,7 +484,7 @@ Both files live in `~/.config/obsidian-brain/` (or `$XDG_CONFIG_HOME/obsidian-br
 
 **Summary.** Ollama tags are mutable: `ollama pull bge-m3` can replace local weights with a newer build under the same tag. obsidian-brain auto-detects this and triggers a re-embed, but only when Ollama is reachable at boot.
 
-**How the auto-detect works.** `OllamaEmbedder.init()` calls `/api/tags` and reads the manifest digest (`sha256:…`) for your active model. The digest is stored in `index_metadata` as `embedder_identity_hash` and compared on every subsequent boot. When the digest differs (because Ollama swapped weights underneath), `bootstrap.ts` wipes embeddings + re-embeds the vault, same path as a model id change.
+**How the auto-detect works.** On startup the server calls Ollama's `/api/tags` and reads the manifest digest (`sha256:…`) for your active model. The digest is stored in `index_metadata` as `embedder_identity_hash` and compared on every later boot. When it differs (because Ollama swapped weights underneath), the server logs that the model weights were updated, drops the stored vectors and re-embeds the vault, the same as a model change.
 
 **When auto-detect doesn't fire.**
 
@@ -440,7 +504,7 @@ ollama pull bge-m3:567ca40d
 EMBEDDING_MODEL=bge-m3:567ca40d
 ```
 
-The model id string itself differs across versions, so even the boot-time `modelIdentifier()` check (which fires before the digest check) catches the change.
+A different tag is a different model id, so changing it counts as a model switch and re-embeds the vault even when the digest can't be read.
 
 ---
 
@@ -526,16 +590,16 @@ If that line is missing, check `OBSIDIAN_BRAIN_NO_WATCH`. If it's present, the i
 
 **Cause.** You're running an old server and changed `EMBEDDING_MODEL` to a model whose output dimensionality differs from the stored index (e.g. 384 → 768). Older servers couldn't auto-migrate across dim changes.
 
-**Fix.** Upgrade to a current release — `src/pipeline/bootstrap.ts` records the active model/dim/provider in the `index_metadata` table and, when any of those differs on startup, automatically drops the vec tables + sync mtimes and rebuilds per-chunk embeddings against the new model on next boot. No `--drop` flag required; just set the new env var and restart:
+**Fix.** Upgrade to a current release. The server records the active model and its dimensions in the `index_metadata` table and, when either differs on startup, drops the stored vectors and rebuilds them with the new model. No `--drop` flag required; just set the new env var and restart:
 
 ```bash
 EMBEDDING_MODEL=Xenova/bge-base-en-v1.5 obsidian-brain server
 ```
 
-If you are stuck on an older release and cannot upgrade, wipe `$DATA_DIR` and let the fresh index build under the new model (vault content is untouched):
+If you are stuck on an older release and cannot upgrade, delete the data directory and let the fresh index build under the new model (vault content is untouched):
 
 ```bash
-rm -rf "$DATA_DIR"
+rm -rf "${DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/obsidian-brain}"
 ```
 
 ---
@@ -563,7 +627,7 @@ grep -E 'Message from (client|server)' ~/Library/Logs/Claude/mcp-server-obsidian
 
 If request `id=N` has a `Message from client` and then a `Message from server` with the same `id` milliseconds later, the server responded fast. If there's a big gap between the client message and the server's response, the server was busy. **If there's NO server response at all for an `id`, the server never received it** — that's a client-side transport problem, not ours.
 
-**Note**: per-tool-call timeouts default to 30s. If the server hits that internally, it returns a visible error rather than hanging silently. Set `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS=<millis>` to tune.
+**Note**: tool calls time out after 30 seconds (`reindex` after 10 minutes). If the server hits that internally, it returns a visible error rather than hanging silently. Set `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS=<millis>` to change it for every tool except `reindex`, or `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_<TOOL>` (for example `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS_REINDEX`) for one tool.
 
 ---
 
@@ -578,7 +642,7 @@ If request `id=N` has a `Message from client` and then a `Message from server` w
 **Fix / mitigation.**
 
 - Restart the MCP client (⌘Q in Claude Desktop, then reopen).
-- The server itself times out any tool handler that runs longer than `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` (default 30000) and returns an actionable error. So a future hang that IS server-side will surface much faster.
+- The server itself times out any tool handler that runs longer than `OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS` (default 30000; `reindex` gets 10 minutes) and returns an actionable error. So a future hang that IS server-side will surface much faster.
 - If it's reproducible, please attach the server log (macOS path above) to an issue at <https://github.com/sweir1/obsidian-brain/issues>.
 
 ---
@@ -597,7 +661,7 @@ If request `id=N` has a `Message from client` and then a `Message from server` w
 
 - Both processes run a startup catchup reindex on boot → duplicate work on every relaunch. Set `OBSIDIAN_BRAIN_NO_CATCHUP=1` in the less-used client's config to skip it there.
 - Both chokidar watchers fire on every file change → duplicate live-reindexing. Set `OBSIDIAN_BRAIN_NO_WATCH=1` in one of the client configs if you want only one watcher live.
-- Each process loads its own embedder (~200 MB RAM, shared model file on disk cached under `DATA_DIR/transformers-cache` so only one download).
+- Each process loads its own embedder (~200 MB RAM, the model files on disk are shared through the transformers.js cache, so there's only one download).
 
 **If you hit `SQLITE_BUSY` despite the timeout**: one of your processes is holding a very long write transaction. Most likely a stuck catchup indexing a huge backlog. `OBSIDIAN_BRAIN_NO_CATCHUP=1` in all but one client fixes it.
 
@@ -609,10 +673,7 @@ If request `id=N` has a `Message from client` and then a `Message from server` w
 
 **Cause.** Older `delete_note` cascaded to nodes, edges, embeddings, and sync state — but NOT to the `communities` table. The deleted note's id stayed in the JSON `node_ids` array of whichever community it belonged to. Since the incremental index run skipped community-refresh when nothing was indexed, the ghost persisted indefinitely.
 
-**Fix.** Upgrade to a current release. The underlying fix:
-
-- `deleteNode` now prunes the id from every community row via `pruneNodeFromCommunities`.
-- `reindex` forces a fresh Louvain pass whenever an explicit `resolution` is passed OR any deletion is detected, so a single reindex will clean up ghosts accumulated on older versions.
+**Fix.** Upgrade to a current release. Deleting a note now removes it from every cached cluster, `detect_themes` drops any member that no longer exists (and reports how many in `staleMembersFiltered`), and `reindex` recomputes the clusters whenever a `resolution` is passed or a deletion is detected.
 
 To clean up existing ghosts after upgrading, run once:
 
@@ -723,7 +784,7 @@ On Windows, a new note or folder also can't use a name Windows reserves — `CON
 
 **Cause.** A sample of your notes doesn't look English (any non-Latin script, or Latin-script text whose common words aren't English, such as Croatian or French), but the index uses an English-only model. Search works much better with a model trained on your notes' language.
 
-**Fix.** Set `EMBEDDING_PRESET=multilingual` (or `multilingual-ollama` / `multilingual-openai`) in your MCP client config and restart. The vault re-indexes automatically. `obsidian-brain models recommend` gives the same advice from the command line.
+**Fix.** Set `EMBEDDING_PRESET=multilingual-quality` (or `multilingual` for a smaller ~135 MB download, or `multilingual-ollama` / `multilingual-openai` if you run a local embedding server) in your MCP client config and restart. The vault re-indexes automatically. `obsidian-brain models recommend` picks between these for you.
 
 ---
 
@@ -800,10 +861,17 @@ Then restart the client. **Prevention:** always use `obsidian-brain@latest` in y
 **Fix.** Delete the cache directory and let it re-download:
 
 ```bash
-# Default transformers.js cache location when DATA_DIR is unset
-rm -rf ~/.cache/huggingface
-# If you set DATA_DIR, the model lives under $DATA_DIR/models instead
+# If you set TRANSFORMERS_CACHE (or HF_HOME), the models live there, one
+# folder per model id, e.g.:
+rm -rf "${TRANSFORMERS_CACHE:?}/Xenova/bge-small-en-v1.5"
+# Otherwise they live inside the installed @huggingface/transformers package.
+# For a global npm install:
+rm -rf "$(npm root -g)/obsidian-brain/node_modules/@huggingface/transformers/.cache"
+# For npx, find the copy in npm's npx cache:
+find ~/.npm/_npx -path '*@huggingface/transformers/.cache' -type d -prune
 ```
+
+`DATA_DIR` holds the index database, not the model files. When loading fails with one of these corrupt-file errors, obsidian-brain clears that model's cache folder and retries once by itself, so a manual delete is only needed if that retry fails too.
 
 Then restart the client. First boot will re-download (~34 MB for the english preset, ~135 MB for multilingual).
 
@@ -821,8 +889,8 @@ Then restart the client. First boot will re-download (~34 MB for the english pre
 
 **Fix.**
 
-1. **First, check `~/.cache/obsidian-brain/last-startup-error.log`.** Both preflight and the global error nets write to that file synchronously, so it survives any Claude Desktop logger truncation. The `type:` line near the top tells you which crash class:
-   - `type: better-sqlite3` / `type: sqlite-vec` → ABI mismatch, see [`ERR_DLOPEN_FAILED` section](#err_dlopen_failed-node_module_version-mismatch).
+1. **First, check `~/.cache/obsidian-brain/last-startup-error.log`.** Both preflight and the global error nets write to that file synchronously, so it survives any Claude Desktop logger truncation. The header lines tell you which crash class:
+   - `module: better-sqlite3` / `module: sqlite-vec` (under `# obsidian-brain native-module load failure`) → ABI mismatch, see [`ERR_DLOPEN_FAILED` section](#err_dlopen_failed-node_module_version-mismatch).
    - `type: uncaught-exception` / `type: unhandled-rejection` → an async error escaped a handler. The stack trace is in the same file. Open a GitHub issue with that file's contents.
 
 2. **If the file doesn't exist OR has no useful trace, enable debug mode:**
@@ -852,11 +920,12 @@ Then restart the client. First boot will re-download (~34 MB for the english pre
    ```
    The **last line before silence** is the step that hung or crashed. Include it in any bug report.
 
-3. **If debug mode shows the server reached `server.connect returned` but nothing happened after that** — and you're using `npx -y obsidian-brain@latest` — you're hitting the npm 11.x stdio bug. Workaround: change `args` to a local install path:
+3. **If debug mode shows the server reached `server.connect returned` but nothing happened after that** — and you're using `npx -y obsidian-brain@latest` — you're hitting the npm 11.x stdio bug. Workaround: install globally (`npm install -g obsidian-brain`) and launch it with `node` instead of `npx`, so npm isn't between the client and the server:
    ```jsonc
-   "args": ["-y", "/Users/you/path/to/dist/cli/index.js", "server"]
+   "command": "node",
+   "args": ["/absolute/path/to/node_modules/obsidian-brain/dist/cli/index.js", "server"]
    ```
-   `npx` skips the install/postinstall wrapper when given an absolute path, which sidesteps the bug.
+   `npm root -g` prints the folder that holds `obsidian-brain`. To update later, run `npm install -g obsidian-brain@latest`.
 
 ## Ollama BYOM model not pulling (custom `EMBEDDING_MODEL`)
 
@@ -910,7 +979,8 @@ curl -s http://localhost:8080/v1/embeddings \
 
 - **Connection refused:** start the server, or point `EMBEDDING_BASE_URL` at the right host/port. A trailing `/v1` is fine either way.
 - **404:** for `llama-server`, start it with `--embedding`. For LM Studio, load an *embedding* model.
-- **Errors on long notes:** the server's context (`-c` for llama-server) is smaller than the chunks it's being sent. obsidian-brain reads llama.cpp's `-c` from `/props` and budgets chunks to it; for other servers, raise the server's context size.
+- **Errors on long notes:** obsidian-brain splits a chunk the server rejects as too long and retries the halves, so occasional "too long" errors in the log are expected and nothing is lost. If they're constant, the server's context (`-c` for llama-server) is much smaller than it reports; obsidian-brain reads llama.cpp's `-c` from `/props` and budgets chunks to it, and for other servers you can raise the context size or set `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS`.
+- **Hugging Face TEI:** start it with `--auto-truncate=false`. By default its `/v1/embeddings` silently drops whatever doesn't fit, which obsidian-brain can't detect.
 - **Qwen3-Embedding returns poor results:** start llama-server with `--pooling last` (see [Embedding model](embeddings.md#alternative-provider-llamacpp-and-other-openai-compatible-servers)).
 
 ---
@@ -925,7 +995,7 @@ curl -s http://localhost:8080/v1/embeddings \
 
 ## Still stuck?
 
-If none of the above matches, the two places to look next are:
+If none of the above matches, the places to look next are:
 
 - **`~/.cache/obsidian-brain/last-startup-error.log`** — the synchronous crash log. The preflight wrapper writes native-module load failures here; the global error nets write uncaught-exception / unhandled-rejection here too. It survives logger truncation that the MCP client's stderr capture is prone to.
 - **The Claude Desktop MCP log** at `~/Library/Logs/Claude/mcp-server-obsidian-brain.log` (macOS) or the equivalent on your platform. With `OBSIDIAN_BRAIN_DEBUG=1` set in the env block, the stderr trace will include every startup checkpoint — the last line before any silent failure tells you exactly which step the server reached. For other clients, consult that client's own log location.

@@ -1,0 +1,29 @@
+# obsidian-brain
+
+> Local Obsidian MCP server for Claude Desktop, Claude Code, and Cursor with hybrid semantic search (FTS5 BM25 + vector RRF), PageRank & Louvain knowledge graph analytics, and vault editing — works without Obsidian running.
+
+## Core Docs
+- [Homepage](https://obsidianbrain.dev/)
+- [Quick start](https://obsidianbrain.dev/getting-started/)
+- [Install in your MCP client](https://obsidianbrain.dev/install-clients/)
+- [macOS walkthrough (non-technical)](https://obsidianbrain.dev/install-mac-nontechnical/)
+- [Configuration](https://obsidianbrain.dev/configuration/)
+- [Models](https://obsidianbrain.dev/models/)
+- [Tools](https://obsidianbrain.dev/tools/)
+- [CLI](https://obsidianbrain.dev/cli/)
+- [Companion Plugin (Dataview, Bases, Active Note)](https://obsidianbrain.dev/plugin/)
+
+## How it works
+- [Architecture](https://obsidianbrain.dev/architecture/)
+- [How embeddings work](https://obsidianbrain.dev/embeddings/)
+- [Live updates](https://obsidianbrain.dev/watching/)
+
+## Help
+- [Troubleshooting](https://obsidianbrain.dev/troubleshooting/)
+- [Changelog](https://obsidianbrain.dev/CHANGELOG/)
+- [Roadmap](https://obsidianbrain.dev/roadmap/)
+
+## Links
+- GitHub: https://github.com/sweir1/obsidian-brain
+- Companion Plugin Repo: https://github.com/sweir1/obsidian-brain-plugin
+- npm: https://www.npmjs.com/package/obsidian-brain

@@ -54,6 +54,49 @@ export function resolveToolTimeoutMs(toolName?: string): number {
   return parseTimeoutEnv(process.env.OBSIDIAN_BRAIN_TOOL_TIMEOUT_MS) ?? DEFAULT_TOOL_TIMEOUT_MS;
 }
 
+export interface RegisterToolOptions {
+  /**
+   * Tool-level `_meta` advertised in tools/list, e.g.
+   * `{ 'anthropic/maxResultSizeChars': 100_000 }` to let Claude Code keep a
+   * large result inline instead of saving it to a file.
+   */
+  _meta?: Record<string, unknown>;
+  /**
+   * MCP tool annotations advertised in tools/list — behaviour hints clients
+   * use to decide e.g. whether a call needs confirmation. Per the spec they
+   * are hints, never a security boundary.
+   */
+  annotations?: ToolAnnotations;
+}
+
+/** MCP `ToolAnnotations` (spec 2025-03-26+). */
+export interface ToolAnnotations {
+  /** Human-readable display name. */
+  title?: string;
+  /** True when the tool does not modify its environment. */
+  readOnlyHint: boolean;
+  /** For non-read-only tools: true when it may destroy or overwrite data. */
+  destructiveHint: boolean;
+  /** True when repeating a call with the same args has no further effect. */
+  idempotentHint: boolean;
+  /** True when the tool talks to an open-ended set of external entities. */
+  openWorldHint: boolean;
+}
+
+/**
+ * Hints for a tool that only reads the vault / index. `openWorldHint` is
+ * false for all of them: they read the local index, or (active_note,
+ * dataview_query, base_query) ask the user's own Obsidian via the companion
+ * plugin on localhost — one known local app, not an open set of external
+ * entities.
+ */
+export const READ_ONLY_TOOL = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const satisfies Omit<ToolAnnotations, 'title'>;
+
 /**
  * Register an MCP tool with a Zod input schema + a handler that returns any
  * JSON-serializable result. The helper:
@@ -79,6 +122,7 @@ export function registerTool<Shape extends z.ZodRawShape>(
   description: string,
   schema: Shape,
   handler: (args: InferShape<Shape>) => Promise<unknown>,
+  opts?: RegisterToolOptions,
 ): void {
   // The MCP SDK's callback type is narrower than what we return from the
   // try/catch branches; cast on the way in to keep the caller API clean.
@@ -130,6 +174,30 @@ export function registerTool<Shape extends z.ZodRawShape>(
     }
   };
 
+  // Tools that declare `_meta` or `annotations` go through the SDK's
+  // config-object `registerTool`, the registration path that carries both
+  // into tools/list. Everything else stays on the long-standing `.tool()`
+  // path. Both paths register the same `cb`, so the timeout and error
+  // wrapping above apply either way. The `typeof` guard keeps doc generators
+  // and test doubles that only stub `.tool()` working; the real McpServer
+  // always has `registerTool`.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  (server as any).tool(name, description, schema, cb);
+  const anyServer = server as any;
+  if (
+    (opts?._meta !== undefined || opts?.annotations !== undefined) &&
+    typeof anyServer.registerTool === 'function'
+  ) {
+    anyServer.registerTool(
+      name,
+      {
+        description,
+        inputSchema: schema,
+        ...(opts.annotations !== undefined ? { annotations: opts.annotations } : {}),
+        ...(opts._meta !== undefined ? { _meta: opts._meta } : {}),
+      },
+      cb,
+    );
+    return;
+  }
+  anyServer.tool(name, description, schema, cb);
 }

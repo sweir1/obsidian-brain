@@ -28,7 +28,7 @@ Chokidar emits a few event types — `add`, `change`, `unlink`. We react to all 
 - `add` / `change` → reindex the file (parse frontmatter + inline Dataview `key:: value` fields, re-embed, upsert node + edges).
 - `unlink` → delete the node and its edges from the index.
 
-Only `.md` files are watched. Everything else is ignored.
+Only `.md` files are indexed. Hidden (dot-prefixed) folders and files and anything [excluded](configuration.md#excluding-folders-and-files) with `.obsidianbrainignore` or `OBSIDIAN_BRAIN_IGNORE` are skipped, the same as in a full reindex.
 
 ## The two debounces and why they differ
 
@@ -41,7 +41,7 @@ Per-file debounce is keyed by path. If you save `Note A.md` three times in a sec
 
 Community debounce is separate because Louvain runs over the entire graph and dominates cost on large vaults. Running it after every single file change would thrash; running it once per minute keeps `detect_themes` responsive without making per-file reindex slow.
 
-Flow: Obsidian saves file → chokidar `change` event → 3 s per-file debounce → `indexSingleNote` (`IndexPipeline.indexSingleNote()` in `src/pipeline/indexer/index.ts`) parses, embeds, upserts → community flag set dirty → 60 s later Louvain re-runs and clears the flag.
+Flow: Obsidian saves file → chokidar waits until the file has stopped changing for 2 s, then fires a `change` event → 3 s per-file debounce → the note is parsed, embedded and upserted → community flag set dirty → 60 s later Louvain re-runs and clears the flag.
 
 ## Obsidian's autosave and how we layer on top
 
@@ -49,15 +49,15 @@ Obsidian writes files to disk on a roughly 2-second debounce after you stop typi
 
 Our 3-second per-file debounce sits just above Obsidian's, which means:
 
-- A single pause-and-resume editing pattern produces one reindex per "real" pause, not one per keystroke.
-- A 30-minute continuous editing session on one note produces exactly one reindex, 3 s after the last save.
-- The debounce timer resets on every save event, so nothing is ever reindexed mid-edit.
+- Typing never triggers a reindex per keystroke — only a pause long enough for Obsidian to save and the debounce to run out does.
+- The debounce timer resets on every save event, so a stretch of editing with only short pauses produces one reindex, 3 s after the last save.
+- A longer pause mid-edit does reindex the note as it stands; the next pause updates it again.
 
 If you actually *want* to see search-worthy updates within 2 s of every save, lower `OBSIDIAN_BRAIN_WATCH_DEBOUNCE_MS`. It costs CPU proportional to the number of autosaves you trigger.
 
 ## Tuning
 
-All three are environment variables read at server startup:
+All three are environment variables read when `server` starts:
 
 | Env var | Default | Effect |
 |---|---|---|
@@ -65,7 +65,7 @@ All three are environment variables read at server startup:
 | `OBSIDIAN_BRAIN_WATCH_DEBOUNCE_MS` | `3000` | Per-file reindex debounce. Lower for snappier search, higher for less CPU. |
 | `OBSIDIAN_BRAIN_COMMUNITY_DEBOUNCE_MS` | `60000` | Graph-wide community detection debounce. Keep this high unless you actively call `detect_themes` frequently. |
 
-No restart hot-reload — changes take effect next time `server` (or `watch`) starts.
+No hot-reload — changes take effect the next time `server` starts. The standalone `watch` command below doesn't read these variables; it takes `--debounce <ms>` and `--community-debounce <ms>` flags instead (same defaults).
 
 ## Standalone daemon mode: `obsidian-brain watch`
 

@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { listVaultDir } from '../vault/walk.js';
 import { join } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 import type { DatabaseHandle } from '../store/db.js';
 import type { NextAction, ToolContext } from './hints.js';
@@ -810,6 +810,15 @@ export async function computeVaultHealth(
  * Turn a report into `next_actions` pointing at the existing write / repair
  * tools. At most one suggestion per check, highest-value first.
  */
+/** `Projects/Notes.md` → `Projects/Notes (Projects).md`; `Notes.md` → `Notes 2.md`. */
+function disambiguatedPath(path: string): string {
+  const slash = path.lastIndexOf('/');
+  const dir = slash === -1 ? '' : path.slice(0, slash);
+  const stem = path.slice(slash + 1).replace(/\.md$/, '');
+  if (dir === '') return `${stem} 2.md`;
+  return `${dir}/${stem} (${dir.slice(dir.lastIndexOf('/') + 1)}).md`;
+}
+
 export function computeVaultHealthHints(report: VaultHealthReport): ToolContext {
   const next_actions: NextAction[] = [];
   const f = report.findings;
@@ -859,22 +868,25 @@ export function computeVaultHealthHints(report: VaultHealthReport): ToolContext 
   const orphans = f.orphans;
   if (orphans && orphans.items.length > 0) {
     const first = orphans.items[0]!;
+    // link_notes needs a target and a reason, which only the agent can
+    // choose — so the callable step is finding candidates.
     next_actions.push({
-      description: `Connect orphan note: ${first.title}`,
-      tool: 'link_notes',
-      args: { source: first.path },
-      reason: `${first.path} has no links in or out — pick a related note (e.g. \`search\` on its title) and pass it as \`target\` with a one-sentence \`context\``,
+      description: `Find notes to connect orphan note: ${first.title}`,
+      tool: 'search',
+      args: { query: first.title },
+      reason: `${first.path} has no links in or out — pick a related hit, then call \`link_notes\` with \`source: "${first.path}"\`, that hit as \`target\` and a one-sentence \`context\``,
     });
   }
 
   const dupes = f.duplicate_names;
   if (dupes && dupes.items.length > 0) {
     const first = dupes.items[0]!;
+    const source = first.paths[1] ?? first.paths[0]!;
     next_actions.push({
       description: `Disambiguate duplicate name: ${first.name}`,
       tool: 'move_note',
-      args: { source: first.paths[1] ?? first.paths[0] },
-      reason: `[[${first.name}]] matches ${first.paths.length} notes (${first.paths.join(', ')}) — rename one (supply \`destination\`) so bare links resolve unambiguously`,
+      args: { source, destination: disambiguatedPath(source) },
+      reason: `[[${first.name}]] matches ${first.paths.length} notes (${first.paths.join(', ')}) — rename one so bare links resolve unambiguously (any free \`destination\` works; this one adds the folder name)`,
     });
   }
 
@@ -885,7 +897,7 @@ export function registerVaultHealthTool(server: McpServer, ctx: ServerContext): 
   registerTool(
     server,
     'vault_health',
-    "Lint the vault: broken wiki-links (missing notes and missing attachment files), links to a `#heading` / `^block` that doesn't exist in the target note, orphan notes (no links in or out), notes without YAML frontmatter, near-empty notes, duplicate basenames, compared case-insensitively like Obsidian (ambiguous `[[name]]` targets), and index drift (files changed / added / deleted on disk since the last index pass). Read-only and cheap — computed from the existing index plus file mtimes, no re-parsing. Response is wrapped as `{data, context}`: `data.counts` / `data.bySeverity` summarise every finding, `data.findings.<check>.items` lists up to `limit` per check, and `context.next_actions` points at the tool that fixes the top issue (`create_note`, `read_note`, `link_notes`, `move_note`, `reindex`).",
+    "Lint the vault: broken wiki-links (missing notes and missing attachment files), links to a `#heading` / `^block` that doesn't exist in the target note, orphan notes (no links in or out), notes without YAML frontmatter, near-empty notes, duplicate basenames, compared case-insensitively like Obsidian (ambiguous `[[name]]` targets), and index drift (files changed / added / deleted on disk since the last index pass). Read-only and cheap — computed from the existing index plus file mtimes, no re-parsing. Response is wrapped as `{data, context}`: `data.counts` / `data.bySeverity` summarise every finding, `data.findings.<check>.items` lists up to `limit` per check, and `context.next_actions` points at the next call for the top issues (`reindex`, `create_note`, `read_note`, `search` for an orphan's link candidates, `move_note` with a suggested free destination).",
     {
       checks: z
         .array(z.enum(HEALTH_CHECKS))
@@ -929,5 +941,6 @@ export function registerVaultHealthTool(server: McpServer, ctx: ServerContext): 
       }
       return { data: report, context: computeVaultHealthHints(report) };
     },
+    { annotations: { title: 'Vault health check', ...READ_ONLY_TOOL } },
   );
 }

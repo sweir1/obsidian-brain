@@ -1,4 +1,5 @@
 import type { Embedder, EmbedderMetadata } from './types.js';
+import { l2Normalize } from './vector.js';
 import { DEFAULT_OPENAI_COMPATIBLE_MODEL } from './presets.js';
 import { debugLog } from '../util/debug-log.js';
 import { fetchWithRetry } from './request.js';
@@ -467,14 +468,5 @@ export function coerceVector(v: unknown): number[] | null {
   return null;
 }
 
-/** L2-normalise, tolerating an already-normalised input and a zero vector. */
-export function l2Normalize(values: number[]): Float32Array {
-  const out = new Float32Array(values);
-  let sum = 0;
-  for (const v of out) sum += v * v;
-  const norm = Math.sqrt(sum);
-  // Already unit-length (the common case) or degenerate — leave it alone.
-  if (norm === 0 || Math.abs(norm - 1) < 1e-3) return out;
-  for (let i = 0; i < out.length; i++) out[i] /= norm;
-  return out;
-}
+/** L2-normalise — re-exported from ./vector.ts, shared with the other embedders. */
+export { l2Normalize } from './vector.js';

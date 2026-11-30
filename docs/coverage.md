@@ -97,21 +97,24 @@ unreachable. If the rationale doesn't fit on one line, the branch
 probably isn't unreachable and you're about to ship theatre.
 
 **Cap: roughly 10 ignores across the whole codebase.** Current count
-is 1 (in `errorMessage`). If this grows past ~10, the gate is
+is 3: the fallback in `errorMessage`, one in `src/context.ts` and one in
+`src/cli/index.ts`. If this grows past ~10, the gate is
 no longer honest — revisit what the thresholds should actually be
 instead of paving over individual branches.
 
 ## fast-check (property-based testing)
 
 A property-based testing pilot lives in
-`test/embeddings/chunker.properties.test.ts` using `fast-check`. Three
-invariants are checked over 500 total random markdown documents:
+`test/embeddings/chunker.properties.test.ts` using `fast-check`. Four
+invariants are checked over 700 random markdown documents in total:
 
+- No chunk exceeds the chunk size, even when a code block or LaTeX block
+  is bigger than the budget.
 - `chunkIndex` values are contiguous `[0, 1, …, n-1]`.
 - No chunk's `content` leaks a raw Unicode PUA protect-sentinel.
 - Every fenced code block appears intact in exactly one chunk.
 
-Cost: <1 second added to the test run. Example-based tests stay
+Cost: well under a second added to the test run. Example-based tests stay
 primary; property tests are a complementary layer for high-complexity
 modules where edge cases are impossible to enumerate by hand.
 
@@ -124,15 +127,15 @@ marginal test volume justifies it.
 ## Grandfather mechanism — why `exclude`, not per-file thresholds
 
 **Discovered during implementation and worth spelling out clearly**: in
-vitest 4, per-path threshold overrides (globs as keys inside
+Vitest (4 and 5), per-path threshold overrides (globs as keys inside
 `thresholds: {}`) **cannot exempt a file from the global floor**. They
-can only *add* additional thresholds on top of the globals. The vitest
-source is explicit (`coverage.DM_a_rWm.js:838`): "Global threshold is
+can only *add* additional thresholds on top of the globals. The Vitest
+source says so in a comment: "Global threshold is
 for all files, even if they are included by glob patterns." This is a
 long-standing behaviour mismatch with Jest; tracked at
 [vitest-dev/vitest#6165](https://github.com/vitest-dev/vitest/issues/6165).
 
-Consequence: the **only** mechanism in vitest 4 to exempt a specific
+Consequence: the **only** mechanism in Vitest to exempt a specific
 file from the global coverage floor is `coverage.exclude`. Per-path
 threshold keys are the right tool for *raising* the bar on a
 well-tested subset, never for *lowering* it.
@@ -172,7 +175,7 @@ mitigated by listing each exclusion explicitly in `vitest.config.ts`
 with rationale + TODO — gaps surface in code review and in the
 config file, not in the report. For a solo project that's the right
 trade; the philosophical "surface gaps in the report" path isn't
-available in vitest 4.
+available in Vitest.
 
 ## Two discipline principles
 
@@ -227,6 +230,6 @@ blocks a PR, three paths, in order of preference:
 
 What **doesn't** work: adding a per-path threshold override in
 `thresholds: { '**/foo.ts': { lines: 0 } }`. Per-path overrides in
-vitest 4 can only *raise* the bar — they do NOT remove the global
+Vitest can only *raise* the bar — they do NOT remove the global
 floor from matched files. See the "Grandfather mechanism" section
 above for why.

@@ -4,7 +4,6 @@ import { bootstrap } from '../../src/pipeline/bootstrap.js';
 import {
   getCapacity,
   recordFailedChunk,
-  reduceDiscoveredMaxTokens,
 } from '../../src/embeddings/capacity.js';
 import type { Embedder } from '../../src/embeddings/types.js';
 
@@ -75,10 +74,11 @@ describe('getCapacity — transformers.js path', () => {
     expect(cap.advertisedMaxTokens).toBe(8192);
     expect(cap.discoveredMaxTokens).toBe(8192);
     expect(cap.method).toBe('tokenizer_config');
-    // chunkBudgetTokens = floor(0.9 * 8192) = 7372
-    expect(cap.chunkBudgetTokens).toBe(7372);
-    // chunkBudgetChars = floor(7372 * 2.5) = 18430
-    expect(cap.chunkBudgetChars).toBe(18430);
+    // Over 1,024 tokens, chunks are capped as if the limit were 512:
+    // chunkBudgetTokens = floor(0.9 * 512) = 460
+    expect(cap.chunkBudgetTokens).toBe(460);
+    // chunkBudgetChars = floor(460 * 2.5) = 1150
+    expect(cap.chunkBudgetChars).toBe(1150);
   });
 
   // v1.7.5: KNOWN_MAX_TOKENS table removed. The override behaviour
@@ -126,7 +126,7 @@ describe('getCapacity — Ollama path', () => {
     expect(cap.advertisedMaxTokens).toBe(8192);
     expect(cap.discoveredMaxTokens).toBe(8192);
     expect(cap.method).toBe('api_show');
-    expect(cap.chunkBudgetTokens).toBe(7372);
+    expect(cap.chunkBudgetTokens).toBe(460); // capped: the model allows 8192
 
     mockFetch.mockRestore();
   });
@@ -295,70 +295,35 @@ describe('recordFailedChunk', () => {
   });
 });
 
-describe('reduceDiscoveredMaxTokens', () => {
+describe('chunk budget for long-context models', () => {
   let db: DatabaseHandle;
 
   beforeEach(() => { db = openTestDb(); });
-  afterEach(() => { db.close(); });
-
-  it('sets discovered_max_tokens to half of the failing chunk token count', async () => {
-    const emb = new TransformersStub('Xenova/bge-large-en-v1.5', 8192);
-    // Seed an initial capacity entry.
-    await getCapacity(db, emb);
-    // Now reduce: chunk of 600 tokens failed → new ceiling is 300.
-    reduceDiscoveredMaxTokens(db, emb, 600);
-    const row = db.prepare(
-      'SELECT discovered_max_tokens FROM embedder_capability WHERE embedder_id = ?',
-    ).get(emb.modelIdentifier()) as { discovered_max_tokens: number };
-    expect(row.discovered_max_tokens).toBe(300);
+  afterEach(() => {
+    delete process.env.OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS;
+    db.close();
   });
 
-  it('is a one-way ratchet — does not increase an already-lower discovered bound', async () => {
-    const emb = new TransformersStub('Xenova/bge-large-en-v1.5', 8192);
-    await getCapacity(db, emb);
-    // v1.7.3: half of 200 is 100, but the MIN_DISCOVERED_TOKENS=256 floor
-    // applies (advertised is 8192 so floor is the full 256). So this sets
-    // discovered to 256.
-    reduceDiscoveredMaxTokens(db, emb, 200);
-    // 1000/2 = 500. Existing is 256, MIN(256, 500) = 256 (one-way ratchet).
-    reduceDiscoveredMaxTokens(db, emb, 1000);
-    const row = db.prepare(
-      'SELECT discovered_max_tokens FROM embedder_capability WHERE embedder_id = ?',
-    ).get(emb.modelIdentifier()) as { discovered_max_tokens: number };
-    expect(row.discovered_max_tokens).toBe(256);
+  it('leaves 512- and 514-token models exactly as before', async () => {
+    const a = await getCapacity(db, new TransformersStub('Xenova/bge-small-en-v1.5', 512));
+    expect(a.chunkBudgetTokens).toBe(460);
+    expect(a.chunkBudgetChars).toBe(1150);
+    const b = await getCapacity(db, new TransformersStub('Xenova/multilingual-e5-base', 514));
+    expect(b.chunkBudgetTokens).toBe(462);
   });
 
-  it('v1.7.3: floor is min(MIN_DISCOVERED_TOKENS=256, advertised) — never below 256 for normal models', async () => {
-    const emb = new TransformersStub('Xenova/bge-large-en-v1.5', 8192);
-    await getCapacity(db, emb);
-    // half of 100 = 50; floor=min(256, 8192)=256; max(256, 50)=256.
-    reduceDiscoveredMaxTokens(db, emb, 100);
-    const row = db.prepare(
-      'SELECT discovered_max_tokens FROM embedder_capability WHERE embedder_id = ?',
-    ).get(emb.modelIdentifier()) as { discovered_max_tokens: number };
-    expect(row.discovered_max_tokens).toBe(256);
+  it('caps chunks for models whose window is over 1,024 tokens, as if the limit were 512', async () => {
+    const cap = await getCapacity(db, new TransformersStub('Xenova/bge-large-en-v1.5', 8192));
+    expect(cap.advertisedMaxTokens).toBe(8192);
+    expect(cap.chunkBudgetTokens).toBe(460);
+    expect(cap.chunkBudgetChars).toBe(1150);
   });
 
-  it('v1.7.3: tiny-model floor is the model\'s advertised limit, not the global 256', async () => {
-    const emb = new TransformersStub('test/model', 128);
-    await getCapacity(db, emb);
-    // half of 1 = 0; floor=min(256, 128)=128; max(128, 0)=128.
-    reduceDiscoveredMaxTokens(db, emb, 1);
-    const row = db.prepare(
-      'SELECT discovered_max_tokens FROM embedder_capability WHERE embedder_id = ?',
-    ).get(emb.modelIdentifier()) as { discovered_max_tokens: number };
-    expect(row.discovered_max_tokens).toBe(128);
-  });
-
-  it('works even when no prior cache entry exists (inserts fresh row)', () => {
-    const emb = new TransformersStub('Xenova/bge-small-en-v1.5', 512);
-    // No getCapacity call first — fresh insert. v1.7.3: with no cached row,
-    // advertised falls back to FALLBACK_MAX_TOKENS=512 → floor=256 →
-    // max(256, 200) = 256.
-    expect(() => reduceDiscoveredMaxTokens(db, emb, 400)).not.toThrow();
-    const row = db.prepare(
-      'SELECT discovered_max_tokens FROM embedder_capability WHERE embedder_id = ?',
-    ).get(emb.modelIdentifier()) as { discovered_max_tokens: number } | undefined;
-    expect(row?.discovered_max_tokens).toBe(256);
+  it('honours an explicit OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS above the cap', async () => {
+    process.env.OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS = '4096';
+    const cap = await getCapacity(db, new TransformersStub('Xenova/bge-large-en-v1.5', 8192));
+    expect(cap.method).toBe('manual');
+    expect(cap.chunkBudgetTokens).toBe(Math.floor(0.9 * 4096));
   });
 });
+

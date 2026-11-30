@@ -1,9 +1,8 @@
 /**
  * In-place edits against a single `.md` file inside the vault.
  *
- * Ported from the patch/window-edit logic in aaronsb/obsidian-mcp-plugin
- * (`src/utils/obsidian-api.ts` patchHeading/patchFrontmatter and
- * `src/tools/window-edit.ts`), with these simplifications:
+ * Heading patches, frontmatter patches and find-and-replace windows, with
+ * these deliberate limits:
  *   - No Obsidian metadata-cache; heading lookup is a regex over lines.
  *   - No block-id (^blockId) targeting.
  *   - No content-buffer recovery UX; caller handles errors.
@@ -64,6 +63,7 @@ export class MultipleMatchesError extends Error {
 }
 
 export interface EditResult {
+  /** Vault-relative path of the edited note (never the absolute host path). */
   path: string;
   bytesWritten: number;
   /**
@@ -102,14 +102,14 @@ export async function editNote(
   fileRelPath: string,
   mode: EditMode,
 ): Promise<EditResult> {
-  const { abs } = resolveVaultPath(vaultPath, fileRelPath, 'note');
+  const { abs, rel } = resolveVaultPath(vaultPath, fileRelPath, 'note');
   const original = await fs.readFile(abs, 'utf-8');
   const res = applyEdit(original, mode);
 
   await writeFileAtomic(abs, res.next);
 
   return {
-    path: abs,
+    path: rel,
     bytesWritten: Buffer.byteLength(res.next, 'utf-8'),
     removedLen: res.removedLen,
     diff: { before: ctx(original, res.at, res.len), after: ctx(res.next, res.at, res.len) },
@@ -117,6 +117,7 @@ export async function editNote(
 }
 
 export interface BulkEditResult {
+  /** Vault-relative path of the edited note (never the absolute host path). */
   path: string;
   editsApplied: number;
   bytesWritten: number;
@@ -129,7 +130,7 @@ export async function bulkEditNote(
   fileRelPath: string,
   modes: EditMode[],
 ): Promise<BulkEditResult> {
-  const { abs } = resolveVaultPath(vaultPath, fileRelPath, 'note');
+  const { abs, rel } = resolveVaultPath(vaultPath, fileRelPath, 'note');
   const original = await fs.readFile(abs, 'utf-8');
 
   let current = original;
@@ -146,7 +147,7 @@ export async function bulkEditNote(
 
   if (current === original) {
     return {
-      path: abs,
+      path: rel,
       editsApplied: modes.length,
       bytesWritten: 0,
       before: original,
@@ -157,7 +158,7 @@ export async function bulkEditNote(
   await writeFileAtomic(abs, current);
 
   return {
-    path: abs,
+    path: rel,
     editsApplied: modes.length,
     bytesWritten: Buffer.byteLength(current, 'utf-8'),
     before: original,

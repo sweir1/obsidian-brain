@@ -1,15 +1,25 @@
 name: Release
 
-# Triggered ONLY by pushing a version tag like v1.5.2. Not by branch pushes.
-# Not by pull requests. Not by dev. A push to `dev` (or any branch that is
-# not a tag ref) will NOT fire this workflow — the trigger filter at the
-# bottom of this header block (`on: push: tags: ["v*"]`) makes branch
-# pushes a no-op for this file.
+# Two triggers:
 #
-# Defense in depth: even if a v* tag somehow gets created on a non-main
-# commit, the "Main-branch guard" step refuses to publish anything whose
-# tag is not reachable from origin/main. So dev code cannot ship to npm
-# or the MCP Registry by this path — by trigger, by ref, and by guard.
+# 1. Pushing a version tag like v1.5.2 — the normal release path. Branch
+#    pushes and pull requests never fire this workflow; the trigger filter
+#    below (`on: push: tags: ["v*"]`) makes them a no-op. Defense in depth:
+#    even if a v* tag gets created on a non-main commit, the "Refuse to
+#    publish tags that aren't on main" step refuses anything whose tag is
+#    not reachable from origin/main, and the CI-gate step refuses anything
+#    whose CI run didn't pass. So dev code can't reach npm `latest` or the
+#    MCP Registry by this path.
+#
+# 2. Manual `workflow_dispatch` — deliberately ships dev code as a test
+#    build: `gh workflow run release.yml --ref dev -f version=1.8.5-rc.1`.
+#    A pre-release version (anything with a `-` suffix) is published to
+#    npm's `next` dist-tag only, skips the MCP Registry, and gets a GitHub
+#    pre-release (see the "Resolve version" step and RELEASING.md, "Test
+#    build on npm next"). This path skips the main-branch guard and the CI
+#    gate, so push dev and wait for CI first. A plain X.Y.Z dispatched
+#    from anything not on main is refused, so dev code can only ever reach
+#    `next`.
 #
 # Suggested local flow (use `npm run promote` instead of the raw commands):
 #   npm version patch        # bumps package.json + commits + creates v<x.y.z> tag
@@ -37,7 +47,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish (without leading v), e.g. 1.5.2. Must not already exist on npm."
+        description: "Version to publish (without leading v), e.g. 1.5.2. Must not already exist on npm. A pre-release such as 1.8.5-rc.1 goes to npm's `next` tag only — not `latest`, not the MCP Registry — for testing before the real release."
         required: true
 
 permissions:
@@ -138,7 +148,27 @@ jobs:
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Publishing version $VERSION"
+          # A pre-release version (1.8.5-rc.1) is a test build: it goes to
+          # npm's `next` dist-tag, so `npx obsidian-brain` / `@latest` users
+          # never get it, and it skips the MCP Registry (which would list it
+          # as the latest version). The real release follows via promote.
+          if echo "$VERSION" | grep -q -- '-'; then
+            echo "channel=next" >> "$GITHUB_OUTPUT"
+            echo "Publishing pre-release $VERSION to npm's next tag"
+          else
+            # A real release only ever comes from main — also when started
+            # by hand, so dispatching a plain X.Y.Z from dev can't put dev
+            # code on npm `latest` and the MCP Registry.
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              git fetch origin main --depth=200
+              if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+                echo "::error::Version $VERSION would publish to npm latest and the MCP Registry, but $GITHUB_REF_NAME ($GITHUB_SHA) isn't on main. Release from main, or use a pre-release version (e.g. ${VERSION}-rc.1) for a test build on npm's next tag."
+                exit 1
+              fi
+            fi
+            echo "channel=latest" >> "$GITHUB_OUTPUT"
+            echo "Publishing version $VERSION"
+          fi
 
       - name: Setup Node
         uses: actions/setup-node@v7
@@ -180,7 +210,7 @@ jobs:
       # observable in the workflow log without blocking the release.
       - name: Setup Python (for MTEB metadata extraction)
         id: setup-python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -279,13 +309,14 @@ jobs:
       - name: Publish to npm (OIDC, with provenance)
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          CHANNEL: ${{ steps.ver.outputs.channel }}
         run: |
           PKG=$(node -p "require('./package.json').name")
           status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$PKG/$VERSION")
           if [ "$status" = "200" ]; then
             echo "$PKG@$VERSION is already on npm — skipping publish."
           else
-            npm publish --access public
+            npm publish --access public --tag "$CHANNEL"
           fi
 
       # npm answers "Your package is being processed and may take a few
@@ -309,12 +340,14 @@ jobs:
           exit 1
 
       - name: Login to MCP Registry (OIDC)
+        if: steps.ver.outputs.channel == 'latest'
         run: ./mcp-publisher login github-oidc
 
       - name: Publish to MCP Registry
+        if: steps.ver.outputs.channel == 'latest'
         run: ./mcp-publisher publish
 
-      - name: Create / refresh GitHub Release (mark as latest)
+      - name: Create / refresh GitHub Release (latest, or a pre-release for a next build)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.ver.outputs.version }}
@@ -325,7 +358,8 @@ jobs:
           # tooling. Section boundary: `## v${VERSION}` up to the next `## v`
           # or EOF.
           NOTES_FILE=$(mktemp)
-          awk -v ver="$VERSION" '
+          # A pre-release (1.8.5-rc.1) uses the notes of the version it previews.
+          awk -v ver="${VERSION%%-*}" '
             /^## v/ {
               inside = ($0 ~ "^## v" ver "( |$|—)")
             }
@@ -333,10 +367,20 @@ jobs:
           ' docs/CHANGELOG.md > "$NOTES_FILE" || true
 
           if [ ! -s "$NOTES_FILE" ]; then
-            echo "Release v${VERSION} — see [CHANGELOG](https://sweir1.github.io/obsidian-brain/CHANGELOG/)." > "$NOTES_FILE"
+            echo "Release v${VERSION} — see [CHANGELOG](https://obsidianbrain.dev/CHANGELOG/)." > "$NOTES_FILE"
           fi
 
           TAG="v${VERSION}"
+          if [ "${{ steps.ver.outputs.channel }}" = "next" ]; then
+            # Test build: a pre-release on this exact commit, never "latest".
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --notes-file "$NOTES_FILE" --prerelease
+            else
+              gh release create "$TAG" --title "$TAG (test build — npm next)" \
+                --notes-file "$NOTES_FILE" --prerelease --latest=false --target "$GITHUB_SHA"
+            fi
+            exit 0
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — updating notes + marking latest."
             gh release edit "$TAG" --notes-file "$NOTES_FILE" --latest

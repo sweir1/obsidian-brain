@@ -187,6 +187,16 @@ describe('tools/index_status', () => {
     expect(result.chunksSkippedInLastRun).toBe(0);
   });
 
+  it('failedChunksTotal counts every failed chunk, not just the 50 it looks at (and lists 10)', async () => {
+    const ins = db.prepare('INSERT INTO failed_chunks (chunk_id, note_id, reason, error_message, failed_at) VALUES (?, ?, ?, ?, ?)');
+    for (let i = 0; i < 73; i++) ins.run(`n${i}.md::0`, `n${i}.md`, 'embed-error', 'x', i);
+    const { server, registered } = makeMockServer();
+    registerIndexStatusTool(server, buildCtx(db));
+    const result = unwrap(await registered[0].cb({}));
+    expect(result.failedChunksTotal).toBe(73);
+    expect(result.failedChunks).toHaveLength(10);
+  });
+
   it('propagates non-"no such table" SQL errors from failed_chunks query', async () => {
     // Replace the table with a wrong-schema one so the SELECT raises a
     // genuine, non-"no such table" error (via prepare override below).

@@ -37,7 +37,7 @@ jobs:
 
       - name: Setup Python
         id: setup-python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           # No `cache: pip` — we manage our own venv cache. See ci.yml for
@@ -85,6 +85,10 @@ jobs:
       # catches broken internal links, missing nav entries, and MkDocs errors
       # on dev before the commit gets cherry-picked to main. No deploy.
       - name: Build site (strict)
+        # mkdocs-material prints a large advisory banner about MkDocs 2.0 on
+        # every build; it's not an error, so keep it out of the log.
+        env:
+          NO_MKDOCS_2_WARNING: "true"
         run: mkdocs build --strict
 
       # Pages artifact upload only fires for main; keeps dev from queuing

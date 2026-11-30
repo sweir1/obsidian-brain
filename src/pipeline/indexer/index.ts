@@ -9,7 +9,7 @@ import { logger } from '../../util/logger.js';
 import { upsertNode, getNode, deleteNode, pruneAllOrphanStubs } from '../../store/nodes.js';
 import { insertEdge, deleteEdgesBySource } from '../../store/edges.js';
 import { pruneSeparatorDuplicates } from './separator-cleanup.js';
-import { upsertEmbedding } from '../../store/embeddings.js';
+import { upsertEmbedding, deleteEmbedding } from '../../store/embeddings.js';
 import {
   getAllSyncPaths,
   getSyncMtime,
@@ -18,17 +18,23 @@ import {
 import {
   upsertChunkRow,
   upsertChunkVector,
-  getChunk,
+  deleteChunkVector,
+  updateChunkLines,
   getChunkIdsForNode,
+  getChunksForNode,
+  getChunkVector,
   hasChunkVector,
   deleteChunks,
 } from '../../store/chunks.js';
-import { TransformersEmbedder } from '../../embeddings/embedder.js';
+import { weightedMeanNormalized } from '../../embeddings/vector.js';
 import type { Embedder } from '../../embeddings/types.js';
 import {
   chunkMarkdown,
   chunkId,
+  chunkContentHash,
   buildChunkEmbeddingText,
+  fitChunks,
+  splitInTwo,
   DEFAULT_CHUNKER_CONFIG,
   type Chunk,
   type ChunkerConfig,
@@ -43,12 +49,11 @@ import {
   recordFailedChunk,
   getFailedChunkReason,
   clearFailedChunk,
-  reduceDiscoveredMaxTokens,
   resetDiscoveredCapacity,
   type EmbedderCapacity,
 } from '../../embeddings/capacity.js';
 import type { IndexStats, SingleNoteResult } from './types.js';
-import { isTooLongError, isDeadEmbedderFailure } from './embedder-errors.js';
+import { isTooLongError } from './embedder-errors.js';
 import { MIN_FALLBACK_CHARS, buildTitleFallbackText } from './fallback-text.js';
 import {
   resolveForwardStubs as resolveForwardStubsImpl,
@@ -356,15 +361,35 @@ export class IndexPipeline {
     mtime: number,
     stats: IndexStats,
   ): Promise<void> {
-    const prevMtime = getSyncMtime(this.db, node.id);
-    if (prevMtime !== undefined && prevMtime >= mtime) {
-      stats.nodesSkipped++;
-      return;
+    // One note is indexed by one caller at a time. The watcher and the
+    // background pass can reach the same note together; without this, the
+    // second writer could reuse a chunk row the first had just rewritten
+    // (attaching another chunk's vector to it) and set the sync mtime back.
+    let locks = NOTE_LOCKS.get(this.db);
+    if (!locks) NOTE_LOCKS.set(this.db, (locks = new Map()));
+    const previous = locks.get(node.id) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const queued = previous.then(() => mine);
+    locks.set(node.id, queued);
+    await previous;
+    try {
+      const prevMtime = getSyncMtime(this.db, node.id);
+      if (prevMtime !== undefined && prevMtime >= mtime) {
+        stats.nodesSkipped++;
+        return;
+      }
+
+      const plan = await this.prepareNote(node);
+      this.db.transaction(() => this.writeNote(node, nodeEdges, mtime, plan))();
+      this.countPlan(plan, nodeEdges, stats);
+    } finally {
+      release();
+      if (locks.get(node.id) === queued) locks.delete(node.id);
     }
+  }
 
-    const plan = await this.prepareNote(node);
-    this.db.transaction(() => this.writeNote(node, nodeEdges, mtime, plan))();
-
+  private countPlan(plan: NotePlan, nodeEdges: ParsedEdge[], stats: IndexStats): void {
     stats.chunksOk += plan.chunks.filter((c) => c.unchanged || c.vector !== undefined).length;
     stats.chunksSkipped += plan.chunks.filter((c) => c.failure !== undefined).length;
     if (plan.noEmbeddableContent) stats.notesNoEmbeddableContent++;
@@ -375,23 +400,26 @@ export class IndexPipeline {
   /**
    * Produce everything `writeNote` needs for one note, without writing.
    *
-   * Per-chunk embeddings: each chunk is hashed + content-addressed, so a
-   * chunk whose stored `content_hash` matches is reused without an embedder
-   * call. The rest are embedded (batched when the embedder supports it):
-   *
-   *   - "too long" errors (HTTP 400, ONNX shape mismatch, token-limit errors
-   *     from any provider) and unrecognised errors skip that chunk only.
-   *   - dead-embedder errors (ECONNREFUSED, network errors) re-throw so the
-   *     whole pass aborts — before any of this note's writes happen.
-   *
-   * Empty / frontmatter-only / embeds-only notes (`chunkMarkdown` returns [])
-   * get a title-based fallback chunk synthesised from title + tags +
-   * frontmatter scalars + first 5 wikilink targets, which keeps daily notes,
-   * MOC stubs and template-only files searchable. A note with nothing at
-   * all to embed is flagged `noEmbeddableContent` instead.
-   *
-   * Finally the note-level mean-pooled vector for the legacy `nodes_vec`
-   * table is embedded; its failure is recorded but never fatal.
+   *   1. Chunk the note (or synthesise a title-based fallback chunk for an
+   *      empty / frontmatter-only note; a note with nothing at all to embed
+   *      is flagged `noEmbeddableContent`).
+   *   2. Fit the chunks to the model. With an in-process tokenizer
+   *      (transformers.js) every chunk's exact model input — prefix, heading,
+   *      special tokens — is counted, and only chunks over the model's limit
+   *      are split; chunks the model already read in full are left alone, so
+   *      their stored vectors stay valid.
+   *   3. Reuse stored vectors by content: a chunk whose text matches any of
+   *      the note's stored chunks takes that vector without an embedder call,
+   *      even if splitting shifted it to a new position.
+   *   4. Embed the rest (batched when the embedder supports it). A chunk the
+   *      server rejects as too long (Ollama, llama.cpp, vLLM, TEI, OpenAI all
+   *      error rather than truncate) is split in two and each half retried,
+   *      up to `MAX_SPLIT_DEPTH` levels; a piece that still won't fit is
+   *      recorded as `too-long-unsplittable` and not retried on later
+   *      passes. Other errors skip that chunk only; a dead embedder aborts
+   *      the pass before any of this note's writes happen.
+   *   5. The note's overall vector is the length-weighted mean of its chunk
+   *      vectors — it covers the whole note and needs no embedding call.
    */
   private async prepareNote(node: ParsedNode): Promise<NotePlan> {
     const nodeId = node.id;
@@ -400,10 +428,14 @@ export class IndexPipeline {
       usedTitleFallback: false,
       chunks: [],
       noteVector: null,
-      noteFailure: null,
     };
 
-    const chunks = chunkMarkdown(node.content, this.chunkerConfig);
+    // Chunk line numbers are counted within the body; shift them to real
+    // file lines (the body starts after any frontmatter).
+    const lineShift = (node.bodyStartLine ?? 1) - 1;
+    let chunks = chunkMarkdown(node.content, this.chunkerConfig).map((c) =>
+      capHeading(lineShift === 0 ? c : { ...c, startLine: c.startLine + lineShift, endLine: c.endLine + lineShift }),
+    );
     if (chunks.length === 0) {
       const fallbackText = buildTitleFallbackText(node);
       if (fallbackText.trim().length < MIN_FALLBACK_CHARS) {
@@ -421,76 +453,176 @@ export class IndexPipeline {
         plan.usedTitleFallback = true;
       }
     }
+    chunks = this.fitToModel(chunks);
 
-    for (const chunk of chunks) {
-      const id = chunkId(nodeId, chunk.chunkIndex);
-      const existing = getChunk(this.db, id);
-      // Same text as last pass AND either its vector is stored or it's known
-      // to be too long for the model — nothing to do. Biggest win on a
-      // repeated index of an unchanged note. A chunk whose embed failed for
-      // any other reason (server down, rate limit) has no vector, so it's
-      // retried rather than skipped forever.
-      const unchanged =
-        existing !== undefined &&
-        existing.contentHash === chunk.contentHash &&
-        (hasChunkVector(this.db, existing.rowid) || getFailedChunkReason(this.db, id) === 'too-long');
-      plan.chunks.push({ id, chunk, unchanged });
+    // The note's stored chunks, for reuse by content.
+    const stored = getChunksForNode(this.db, nodeId);
+    const storedById = new Map(stored.map((c) => [c.id, c]));
+    const reusable = new Map<string, number>(); // content hash → rowid with a vector
+    // The vectors themselves, read now — together with the hashes above and
+    // before any await — so a reused vector always belongs to the text its
+    // hash describes, even if the row is rewritten while we wait to embed.
+    const storedVectors = new Map<number, Float32Array>();
+    const unsplittable = new Set<string>(); // hashes known not to fit even when split
+    for (const c of stored) {
+      if (!reusable.has(c.contentHash) && hasChunkVector(this.db, c.rowid)) {
+        const v = getChunkVector(this.db, c.rowid);
+        if (v) {
+          reusable.set(c.contentHash, c.rowid);
+          storedVectors.set(c.rowid, v);
+        }
+      }
+      if (getFailedChunkReason(this.db, c.id) === 'too-long-unsplittable') unsplittable.add(c.contentHash);
     }
 
-    const toEmbed = plan.chunks.filter((c) => !c.unchanged);
+    const pieces = (await this.resolveChunks(nodeId, chunks, 0, reusable, unsplittable)).flat();
+
+    const vectors: Float32Array[] = [];
+    const weights: number[] = [];
+    pieces.forEach((piece, index) => {
+      const chunk: Chunk = { ...piece.chunk, chunkIndex: index };
+      const id = chunkId(nodeId, index);
+      const prior = storedById.get(id);
+      const sameRow = prior !== undefined && prior.contentHash === chunk.contentHash;
+      // Nothing to write when this row already holds this chunk: its own
+      // vector is being reused, or it's a known unsplittable failure.
+      const unchanged =
+        sameRow &&
+        (piece.reuseRowid === prior.rowid ||
+          (piece.failure?.reason === 'too-long-unsplittable' && unsplittable.has(chunk.contentHash)));
+      let vector = piece.vector;
+      if (vector === undefined && piece.reuseRowid !== undefined) {
+        vector = storedVectors.get(piece.reuseRowid);
+      }
+      plan.chunks.push({ id, chunk, unchanged, vector: unchanged ? undefined : vector, failure: piece.failure });
+      if (vector) {
+        vectors.push(vector);
+        weights.push(chunk.content.length);
+      }
+    });
+
+    plan.noteVector = weightedMeanNormalized(vectors, weights);
+    return plan;
+  }
+
+  /**
+   * Split chunks the model can't read in full, using the embedder's exact
+   * token count when it has an in-process tokenizer. A chunk is split only
+   * if it exceeds the model's limit; its pieces aim for 95% of it.
+   */
+  private fitToModel(chunks: Chunk[]): Chunk[] {
+    const count = this.embedder.countTokens?.bind(this.embedder);
+    const limit = this.embedder.tokenLimit?.() ?? null;
+    if (!count || limit === null || chunks.length === 0) return chunks;
+    const target = Math.floor(limit * FIT_TARGET_RATIO);
+    const tokens = (c: Chunk) => count(buildChunkEmbeddingText(c), 'document');
+    // The heading goes with every piece: keep it to a quarter of the window,
+    // or a section under a huge heading can't be split into pieces that fit.
+    const headingBudget = Math.floor(target / 4);
+    const headingTokens = (heading: string) => count(buildChunkEmbeddingText({ heading, content: '' } as Chunk), 'document') ?? 0;
+    chunks = chunks.map((c) => {
+      if (!c.heading || headingTokens(c.heading) <= headingBudget) return c;
+      let lo = 0;
+      let hi = c.heading.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (headingTokens(`${c.heading.slice(0, mid)}…`) <= headingBudget) lo = mid;
+        else hi = mid - 1;
+      }
+      if (/[\uD800-\uDBFF]/.test(c.heading[lo - 1] ?? '')) lo--;
+      const heading = lo > 0 ? `${c.heading.slice(0, lo).trimEnd()}…` : null;
+      return { ...c, heading, contentHash: chunkContentHash(heading, c.content) };
+    });
+    return fitChunks(
+      chunks,
+      (c) => {
+        const n = tokens(c);
+        return n === null || n <= target;
+      },
+      (c) => {
+        const n = tokens(c);
+        return n !== null && n > limit;
+      },
+    );
+  }
+
+  /**
+   * Find a vector for each chunk — reused by content, or embedded — splitting
+   * any chunk the embedder rejects as too long. Returns, per input chunk, the
+   * pieces it became (one piece unless it was split), in order.
+   */
+  private async resolveChunks(
+    nodeId: string,
+    chunks: readonly Chunk[],
+    depth: number,
+    reusable: ReadonlyMap<string, number>,
+    unsplittable: ReadonlySet<string>,
+  ): Promise<ResolvedPiece[][]> {
+    const out: ResolvedPiece[][] = chunks.map(() => []);
+    const toEmbed: number[] = [];
+    chunks.forEach((chunk, i) => {
+      const known = resolveFromStore(chunk, depth, reusable, unsplittable);
+      if (known) out[i] = known;
+      else toEmbed.push(i);
+    });
+
     const outcomes = await embedTexts(
       this.embedder,
-      toEmbed.map((c) => buildChunkEmbeddingText(c.chunk)),
+      toEmbed.map((i) => buildChunkEmbeddingText(chunks[i]!)),
       'document',
     );
-    toEmbed.forEach((c, i) => {
-      const outcome = outcomes[i]!;
+
+    const retry: Array<{ slot: number; halves: Chunk[] }> = [];
+    toEmbed.forEach((slot, k) => {
+      const chunk = chunks[slot]!;
+      const outcome = outcomes[k]!;
       if (outcome.ok) {
-        c.vector = outcome.vector;
+        out[slot] = [{ chunk, vector: outcome.vector }];
         return;
       }
       const msg = outcome.error;
-      const reason = isTooLongError(msg) ? 'too-long' : 'embed-error';
-      if (reason === 'too-long') {
+      if (isTooLongError(msg)) {
+        const halves = depth < MAX_SPLIT_DEPTH ? splitInTwo(chunk.content) : null;
+        if (halves) {
+          logger.info(
+            `chunk too long for the model — splitting it in two and retrying (node: ${nodeId}, chars: ${chunk.content.length})`,
+            { nodeId, chars: chunk.content.length, depth },
+          );
+          retry.push({
+            slot,
+            halves: halves.map((h) => ({ ...chunk, content: h, contentHash: chunkContentHash(chunk.heading, h) })),
+          });
+          return;
+        }
         logger.warn(
-          `chunk too large for embedder — skipping (node: ${nodeId}, chunk: ${c.chunk.chunkIndex}, chars: ${c.chunk.content.length})`,
-          { nodeId, chunkIndex: c.chunk.chunkIndex, chars: c.chunk.content.length, reason: 'too-long' },
+          `chunk still too long for the model after splitting — skipping (node: ${nodeId}, chars: ${chunk.content.length})`,
+          { nodeId, chars: chunk.content.length, reason: 'too-long-unsplittable' },
         );
-      } else {
-        // Unknown error — treat as too-long (better to skip than halt).
-        logger.warn(
-          `chunk embed failed with unrecognised error — skipping (node: ${nodeId}, chunk: ${c.chunk.chunkIndex}, chars: ${c.chunk.content.length}): ${msg}`,
-          { nodeId, chunkIndex: c.chunk.chunkIndex, chars: c.chunk.content.length, reason: 'embed-error', error: msg },
-        );
+        out[slot] = [{ chunk, failure: { reason: 'too-long-unsplittable', message: msg.slice(0, 500) } }];
+        return;
       }
-      c.failure = { reason, message: msg.slice(0, 500) };
+      logger.warn(
+        `chunk embed failed — skipping (node: ${nodeId}, chars: ${chunk.content.length}): ${msg}`,
+        { nodeId, chars: chunk.content.length, reason: 'embed-error', error: msg },
+      );
+      out[slot] = [{ chunk, failure: { reason: 'embed-error', message: msg.slice(0, 500) } }];
     });
 
-    // Note-level mean-pooled fallback — kept so the legacy nodes_vec table
-    // still has a row per note, which older tools (and backward-compat
-    // callers) rely on. Chunk-level vectors drive semantic search.
-    const tags = Array.isArray(node.frontmatter.tags) ? node.frontmatter.tags : [];
-    const noteText = TransformersEmbedder.buildEmbeddingText(node.title, tags as string[], node.content);
-    try {
-      const noteEmbedding = await this.embedder.embed(noteText, 'document');
-      if (!noteEmbedding || (noteEmbedding as Float32Array).length === 0) {
-        throw new Error('embedder returned empty/invalid vector for note');
-      }
-      plan.noteVector = noteEmbedding;
-    } catch (err) {
-      const msg = errorMessage(err);
-      if (isDeadEmbedderFailure(err)) throw err; // server unreachable → abort full pass
-      logger.warn(
-        `note-level embedding failed — skipping (node: ${node.id}, chars: ${noteText.length}, reason: ${msg.slice(0, 200)})`,
-        { nodeId: node.id, chars: noteText.length, reason: msg.slice(0, 200) },
+    if (retry.length > 0) {
+      const sub = await this.resolveChunks(
+        nodeId,
+        retry.flatMap((r) => r.halves),
+        depth + 1,
+        reusable,
+        unsplittable,
       );
-      plan.noteFailure = {
-        reason: isTooLongError(msg) ? 'note-too-long' : 'note-embed-error',
-        message: msg.slice(0, 500),
-      };
+      let k = 0;
+      for (const r of retry) {
+        out[r.slot] = [...sub[k]!, ...sub[k + 1]!];
+        k += 2;
+      }
     }
-
-    return plan;
+    return out;
   }
 
   /**
@@ -515,8 +647,16 @@ export class IndexPipeline {
     }
 
     for (const c of plan.chunks) {
-      if (c.unchanged) continue;
+      if (c.unchanged) {
+        // Same text and vector — but its position in the file can still move.
+        updateChunkLines(this.db, c.id, c.chunk.startLine, c.chunk.endLine);
+        continue;
+      }
       const rowid = upsertChunkRow(this.db, nodeId, c.chunk);
+      // The row now holds new text: a vector stored for the old text must go,
+      // or it would be reused for this content forever (and feed the note's
+      // overall vector).
+      if (!c.vector) deleteChunkVector(this.db, rowid);
       if (c.vector) {
         try {
           upsertChunkVector(this.db, rowid, c.vector);
@@ -538,36 +678,33 @@ export class IndexPipeline {
         }
       }
       if (!c.vector && c.failure) {
-        // Persist the failure so subsequent passes can skip known-bad chunks
-        // and the adaptive capacity system can see the failure distribution.
+        // Persist the failure so index_status can show it, and so a chunk
+        // that won't fit even when split isn't retried on every pass.
         recordFailedChunk(this.db, c.id, nodeId, c.failure.reason, c.failure.message);
-        // Shrink the cached discovered token ceiling so the next reindex
-        // uses a smaller chunkSize. Token count is approximated from char
-        // length using the same CHARS_PER_TOKEN factor as capacity.ts.
-        reduceDiscoveredMaxTokens(this.db, this.embedder, Math.ceil(c.chunk.content.length / 2.5));
       }
     }
 
-    // Drop stale chunks (the note got shorter, a heading changed, or the
-    // body was emptied to whitespace).
+    // Drop stale chunks (the note got shorter, a heading changed, a chunk
+    // was split, or the body was emptied to whitespace), with any failure
+    // records they left behind.
     const freshIds = new Set(plan.chunks.map((c) => c.id));
     const stale = getChunkIdsForNode(this.db, nodeId).filter((id) => !freshIds.has(id));
-    if (stale.length > 0) deleteChunks(this.db, stale);
-
-    if (plan.noteVector) {
-      try {
-        upsertEmbedding(this.db, nodeId, plan.noteVector);
-        clearFailedChunk(this.db, `${nodeId}#note`);
-      } catch (err) {
-        const msg = errorMessage(err);
-        plan.noteVector = null;
-        plan.noteFailure = { reason: 'note-embed-error', message: msg.slice(0, 500) };
-      }
+    if (stale.length > 0) {
+      deleteChunks(this.db, stale);
+      const forget = this.db.prepare('DELETE FROM failed_chunks WHERE chunk_id = ?');
+      for (const id of stale) forget.run(id);
     }
-    if (!plan.noteVector && plan.noteFailure) {
-      // Missing the legacy note-level vector is not catastrophic — chunk
-      // vectors still drive semantic search.
-      recordFailedChunk(this.db, `${nodeId}#note`, nodeId, plan.noteFailure.reason, plan.noteFailure.message);
+
+    // The note's overall vector: the length-weighted mean of its chunk
+    // vectors (see prepareNote). It's no longer embedded separately, so the
+    // old per-note embedding failure records go too.
+    clearFailedChunk(this.db, `${nodeId}#note`);
+    try {
+      if (plan.noteVector) upsertEmbedding(this.db, nodeId, plan.noteVector);
+      else deleteEmbedding(this.db, nodeId);
+    } catch (err) {
+      // Not fatal: chunk vectors drive semantic search.
+      logger.warn(`note vector rejected by the index — skipping (node: ${nodeId}): ${errorMessage(err)}`, { nodeId });
     }
 
     deleteEdgesBySource(this.db, nodeId);
@@ -581,14 +718,26 @@ export class IndexPipeline {
   private materialiseStubs(stubIds: Set<string>): number { return materialiseStubsImpl(this.db, stubIds); }
 }
 
+/** Why a chunk has no vector. */
+type ChunkFailure = { reason: 'too-long-unsplittable' | 'embed-error'; message: string };
+
 /** Per-chunk entry in a {@link NotePlan}. */
 interface PlannedChunk {
   id: string;
   chunk: Chunk;
-  /** Stored row already has this content hash — no write, no embed. */
+  /** The stored row at this id already holds this chunk and its vector — no write. */
   unchanged: boolean;
   vector?: Float32Array;
-  failure?: { reason: 'too-long' | 'embed-error'; message: string };
+  failure?: ChunkFailure;
+}
+
+/** A chunk (or a piece of a split chunk) and where its vector comes from. */
+interface ResolvedPiece {
+  chunk: Chunk;
+  vector?: Float32Array;
+  /** Rowid of a stored chunk with the same text whose vector is reused. */
+  reuseRowid?: number;
+  failure?: ChunkFailure;
 }
 
 /** Everything computed for one note before its write transaction. */
@@ -596,9 +745,71 @@ interface NotePlan {
   noEmbeddableContent: boolean;
   usedTitleFallback: boolean;
   chunks: PlannedChunk[];
+  /** Length-weighted mean of the note's chunk vectors; null if none. */
   noteVector: Float32Array | null;
-  noteFailure: { reason: 'note-too-long' | 'note-embed-error'; message: string } | null;
 }
+
+/**
+ * Resolve a chunk entirely from what's already stored, without the embedder:
+ * its own vector by content, or — for a chunk split on an earlier pass —
+ * the stored pieces it splits into (splitting is deterministic, so the same
+ * text always yields the same pieces). Returns null if any piece would need
+ * embedding. Keeps an unchanged note that was split before at zero embedder
+ * calls, and stops a chunk that never fits from being re-tried every pass.
+ */
+function resolveFromStore(
+  chunk: Chunk,
+  depth: number,
+  reusable: ReadonlyMap<string, number>,
+  unsplittable: ReadonlySet<string>,
+): ResolvedPiece[] | null {
+  const rowid = reusable.get(chunk.contentHash);
+  if (rowid !== undefined) return [{ chunk, reuseRowid: rowid }];
+  if (unsplittable.has(chunk.contentHash)) {
+    return [{ chunk, failure: { reason: 'too-long-unsplittable', message: 'too long for the model even after splitting' } }];
+  }
+  if (depth >= MAX_SPLIT_DEPTH || (reusable.size === 0 && unsplittable.size === 0)) return null;
+  const halves = splitInTwo(chunk.content);
+  if (!halves) return null;
+  const pieces: ResolvedPiece[] = [];
+  for (const h of halves) {
+    const half: Chunk = { ...chunk, content: h, contentHash: chunkContentHash(chunk.heading, h) };
+    const resolved = resolveFromStore(half, depth + 1, reusable, unsplittable);
+    if (!resolved) return null;
+    pieces.push(...resolved);
+  }
+  return pieces;
+}
+
+/** How many times a too-long chunk may be halved before it's given up on. */
+const MAX_SPLIT_DEPTH = 6;
+
+/**
+ * Per-database, per-note queue (see applyNode). Per database rather than per
+ * IndexPipeline, so every indexer in the process working on the same index
+ * — the watcher's, the background pass's — takes turns on a note.
+ */
+const NOTE_LOCKS = new WeakMap<DatabaseHandle, Map<string, Promise<void>>>();
+
+/**
+ * Longest heading kept for indexing. A "heading" longer than this is almost
+ * always pasted text that happens to start with `#`; it's sent to the model
+ * with every piece of its section, so a huge one leaves no room for content
+ * and the section would be split into hundreds of near-empty pieces.
+ */
+const MAX_HEADING_CHARS = 200;
+
+function capHeading(chunk: Chunk): Chunk {
+  const h = chunk.heading;
+  if (!h || h.length <= MAX_HEADING_CHARS) return chunk;
+  let cut = h.lastIndexOf(' ', MAX_HEADING_CHARS);
+  if (cut < MAX_HEADING_CHARS / 2) cut = MAX_HEADING_CHARS;
+  if (/[\uD800-\uDBFF]/.test(h[cut - 1] ?? '')) cut--;
+  const heading = `${h.slice(0, cut).trimEnd()}…`;
+  return { ...chunk, heading, contentHash: chunkContentHash(heading, chunk.content) };
+}
+/** Pieces of a split chunk aim for this share of the model's token limit. */
+const FIT_TARGET_RATIO = 0.95;
 
 /** Index edges by `sourceId`, preserving their relative order. */
 export function groupEdgesBySource(edges: readonly ParsedEdge[]): Map<string, ParsedEdge[]> {

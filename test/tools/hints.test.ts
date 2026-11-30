@@ -70,7 +70,7 @@ describe('hints/computeReadNoteHints', () => {
     });
     const create = ctx.next_actions!.find((a) => a.tool === 'create_note');
     expect(create).toBeDefined();
-    expect(create!.args).toEqual({ title: 'Phantom Note' });
+    expect(create!.args).toEqual({ title: 'Phantom Note', content: '' });
     expect(create!.reason).toContain('2 unresolved');
     expect(ctx.state?.last_file_unresolved_links).toEqual([
       'Phantom Note',
@@ -123,8 +123,8 @@ describe('hints/computeFindConnectionsHints', () => {
     const path = ctx.next_actions!.find((a) => a.tool === 'find_path_between');
     expect(path).toBeDefined();
     expect(path!.args).toEqual({
-      source: 'notes/root.md',
-      target: 'notes/far.md',
+      from: 'notes/root.md',
+      to: 'notes/far.md',
     });
   });
 

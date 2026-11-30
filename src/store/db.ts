@@ -42,7 +42,9 @@ const DEFAULT_EMBEDDING_DIM = 384;
  *     (dim, query_prefix, document_prefix, prefix_source, base_model,
  *     size_bytes, fetched_at) so HF model metadata is resolved once + cached
  *     instead of hardcoded across `presets.ts` / `embedder.ts` /
- *     `capacity.KNOWN_MAX_TOKENS`. 90-day TTL on `fetched_at`.
+ *     `capacity.KNOWN_MAX_TOKENS`. (It shipped with a 90-day TTL on
+ *     `fetched_at`; the TTL was later dropped — the cache is permanent, see
+ *     `metadata-resolver.ts`.)
  * v8: v1.8.0 — no structural change. Forces one full re-parse so existing
  *     indexes pick up bounded edge `context` windows (previously the whole
  *     paragraph per edge, which could dominate the DB on link-heavy vaults)

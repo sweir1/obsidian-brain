@@ -1,27 +1,15 @@
 /**
- * v1.7.3 regression tests — adaptive-capacity floor + reset (F2).
- *
- * Pre-v1.7.3, `reduceDiscoveredMaxTokens` was an unfloored one-way ratchet:
- * a single freak chunk could halve the cached `discovered_max_tokens` down
- * to single sentences (the user observed 115 / 165 against 512-advertised
- * models), cascading more chunks into too-long failures.
- *
- * v1.7.3 introduces:
- *   - `MIN_DISCOVERED_TOKENS=256` floor — clamped to advertised for tinier
- *     models so we never claim more capacity than the model supports.
- *   - `resetDiscoveredCapacity()` — wipes drift back to advertised at the
- *     start of each full reindex.
+ * `resetDiscoveredCapacity()` wipes any drift in the cached
+ * `discovered_max_tokens` back to the advertised limit at the start of each
+ * full reindex. Nothing lowers it any more (a chunk that's too long is split
+ * and retried instead of shrinking every chunk), but indexes written by
+ * older versions can still hold a lowered value.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { openDb, type DatabaseHandle } from '../../src/store/db.js';
 import { bootstrap } from '../../src/pipeline/bootstrap.js';
-import {
-  getCapacity,
-  reduceDiscoveredMaxTokens,
-  resetDiscoveredCapacity,
-  MIN_DISCOVERED_TOKENS,
-} from '../../src/embeddings/capacity.js';
+import { getCapacity, resetDiscoveredCapacity } from '../../src/embeddings/capacity.js';
 import type { Embedder } from '../../src/embeddings/types.js';
 
 class StubEmbedder implements Embedder {
@@ -59,43 +47,17 @@ function readDiscovered(db: DatabaseHandle, embedder: Embedder): number {
   ).get(embedder.modelIdentifier()) as { d: number }).d;
 }
 
-describe('v1.7.3 capacity floor + reset', () => {
+describe('resetDiscoveredCapacity', () => {
   let db: DatabaseHandle;
   beforeEach(() => { db = openTestDb(); });
   afterEach(() => { db.close(); });
-
-  it('MIN_DISCOVERED_TOKENS is exported as 256', () => {
-    expect(MIN_DISCOVERED_TOKENS).toBe(256);
-  });
-
-  it('floor prevents runaway drift — repeated tiny failures cannot push below 256', async () => {
-    const emb = new TransformersStub('Xenova/multilingual-e5-base', 512);
-    await getCapacity(db, emb);
-
-    // Simulate the user's runaway-drift scenario: many tiny "too long"
-    // failures hammering the ratchet. Pre-v1.7.3 this drove discovered
-    // down to 115. Post-v1.7.3, the floor stops it at 256.
-    for (let i = 0; i < 10; i++) {
-      reduceDiscoveredMaxTokens(db, emb, 200);
-    }
-
-    expect(readDiscovered(db, emb)).toBe(256);
-  });
-
-  it('floor adapts to small models — never exceeds advertised', async () => {
-    const emb = new TransformersStub('test/tiny', 128);
-    await getCapacity(db, emb);
-    reduceDiscoveredMaxTokens(db, emb, 50);
-    // Advertised is 128, floor is min(256, 128) = 128.
-    expect(readDiscovered(db, emb)).toBe(128);
-  });
 
   it('resetDiscoveredCapacity wipes drift back to advertised', async () => {
     const emb = new TransformersStub('Xenova/bge-large-en-v1.5', 8192);
     await getCapacity(db, emb);
 
-    // Drift down via a "legitimate" failure (large chunk, well above the floor).
-    reduceDiscoveredMaxTokens(db, emb, 2000); // 2000/2 = 1000
+    // Drift left behind by an older version's ratchet.
+    db.prepare('UPDATE embedder_capability SET discovered_max_tokens = 1000 WHERE embedder_id = ?').run(emb.modelIdentifier());
     expect(readDiscovered(db, emb)).toBe(1000);
 
     // Reset wipes the drift.

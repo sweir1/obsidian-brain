@@ -1,14 +1,31 @@
 /**
- * Regex patterns that indicate a chunk is too large for the embedder.
- * On these errors we skip the chunk and continue rather than aborting the
- * entire reindex (research-backed: NAACL 2025 + production libraries
- * LangChain / LlamaIndex / FastEmbed / Haystack all do skip+log).
+ * Regex patterns that indicate a chunk is too large for the embedder. The
+ * indexer splits such a chunk in two and retries each half. Matched on the
+ * error text, not the status code: servers report an oversized input as
+ * 400, 413, 422 — and 500 (Ollama's /api/embeddings, llama.cpp).
  */
 const TOO_LONG_PATTERNS = [
+  // Ollama: "the input length exceeds the context length" (HTTP 500 on
+  // /api/embeddings, 400 on /api/embed with truncate:false).
   /input length exceeds/i,
   /context length/i,
   /too many tokens/i,
+  // vLLM / OpenAI: "This model's maximum context length is N tokens…",
+  // "…Please reduce the length of the input."; OpenAI code context_length_exceeded.
   /maximum context length/i,
+  /reduce the length of the input/i,
+  /context_length_exceeded/i,
+  // llama.cpp llama-server: "input (N tokens) is too large to process.
+  // increase the physical batch size" (HTTP 500), "…is larger than the max
+  // context size", "request (N tokens) exceeds the available context size",
+  // error type exceed_context_size_error.
+  /too large to process/i,
+  /increase the physical batch size/i,
+  /larger than the max context size/i,
+  /exceeds the available context size/i,
+  /exceed_context_size_error/i,
+  // Hugging Face TEI: "`inputs` must have less than 512 tokens. Given: 600".
+  /must have less than \d+ tokens/i,
   /HTTP 400.*length/i,
   /input_too_long/i,
   /Cannot broadcast|shape mismatch/i,

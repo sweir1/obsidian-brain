@@ -76,7 +76,7 @@ If you're running obsidian-brain from a local source clone instead of npm, see t
 
 ## The plist
 
-Save this as `~/Library/LaunchAgents/com.you.obsidian-brain.plist`. Replace `/absolute/path/to/obsidian-brain` (from `which obsidian-brain`) and `/absolute/path/to/your/vault` with your real paths. The `Label` can be renamed to anything you like (it just needs to match the filename).
+Save this as `~/Library/LaunchAgents/com.you.obsidian-brain.plist`. Replace `/opt/homebrew/bin/obsidian-brain` with the path from `which obsidian-brain`, and `/absolute/path/to/your/vault` with your vault's path. The `Label` can be renamed to anything you like (it just needs to match the filename).
 
 Note on `ProgramArguments`: `launchd` runs with a minimal `PATH`, so the binary must be specified by absolute path. The example below assumes Homebrew on Apple Silicon. On Intel Macs it's usually `/usr/local/bin/obsidian-brain`.
 
@@ -151,7 +151,7 @@ tail -f /tmp/obsidian-brain-index.log
 tail -f /tmp/obsidian-brain-index.err
 ```
 
-`stdout` goes to `.log` (normal indexing output), `stderr` goes to `.err` (anything that went wrong).
+`stdout` goes to `.log` (a JSON summary of each run: notes indexed, chunks embedded or skipped), `stderr` goes to `.err` (progress messages, warnings and errors).
 
 ## Adjusting the interval
 

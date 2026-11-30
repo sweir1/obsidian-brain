@@ -88,7 +88,7 @@ export interface HfMetadataOptions {
 }
 
 import { fetchJson, HF_BASE, HF_API, ONNX_FILE_BY_DTYPE } from './http.js';
-import type { ConfigJson, SentenceTransformersModule, HfTreeFile, DenseConfig } from './internal-types.js';
+import type { ConfigJson, SentenceTransformersModule, HfTreeFile, DenseConfig, PromptsBlock } from './internal-types.js';
 import { resolvePrompts } from './prompts.js';
 
 /**
@@ -120,7 +120,7 @@ export async function getEmbeddingMetadata(
     fetchJson<ConfigJson>(`${resolveBase}/config.json`, opts),
     fetchJson<{ model_max_length?: number }>(`${resolveBase}/tokenizer_config.json`, opts),
     fetchJson<{ max_seq_length?: number }>(`${resolveBase}/sentence_bert_config.json`, opts),
-    fetchJson<unknown>(`${resolveBase}/config_sentence_transformers.json`, opts),
+    fetchJson<PromptsBlock>(`${resolveBase}/config_sentence_transformers.json`, opts),
     fetchJson<SentenceTransformersModule[]>(`${resolveBase}/modules.json`, opts),
   ]);
 
@@ -186,7 +186,8 @@ export async function getEmbeddingMetadata(
     maxTokensFrom = 'default';
   }
 
-  const prompts = await resolvePrompts(modelId, revision, opts);
+  // Tier 1 reads the config_sentence_transformers.json fetched above.
+  const prompts = await resolvePrompts(modelId, revision, opts, stConfig);
 
   // ONNX file size — best effort. The HF tree API returns directory listing
   // with file sizes; we read the requested dtype's file plus its `.onnx_data`

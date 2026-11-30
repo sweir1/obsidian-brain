@@ -63,7 +63,7 @@ describe('autoRecommendPreset — vault language detection', () => {
     }
   });
 
-  it('Mixed English + Arabic vault → recommends multilingual', async () => {
+  it('Mixed English + Arabic vault → recommends multilingual-quality', async () => {
     const vaultPath = makeTempVault({
       'english.md': 'This is an English note about daily life.',
       // Arabic text: "Hello, how are you today?" with substantial Arabic content
@@ -72,26 +72,26 @@ describe('autoRecommendPreset — vault language detection', () => {
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
       expect(result.skipped).toBe(false);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
     } finally {
       cleanVault(vaultPath);
     }
   });
 
-  it('Mixed English + Arabic vault → logs multilingual recommendation to stderr', async () => {
+  it('Mixed English + Arabic vault → logs multilingual-quality recommendation to stderr', async () => {
     const vaultPath = makeTempVault({
       'english.md': 'Some English text.',
       'arabic.md': 'هذا نص عربي طويل يحتوي على كلمات كثيرة جداً لضمان تجاوز عتبة خمسة بالمئة.',
     });
     try {
       await autoRecommendPreset({}, vaultPath, undefined);
-      expect(stderrOutput).toContain('auto-recommended preset "multilingual"');
+      expect(stderrOutput).toContain('auto-recommended preset "multilingual-quality"');
     } finally {
       cleanVault(vaultPath);
     }
   });
 
-  it('Pure CJK vault → recommends multilingual', async () => {
+  it('Pure CJK vault → recommends multilingual-quality', async () => {
     const vaultPath = makeTempVault({
       // Traditional Chinese text
       'cjk.md': '这是一篇关于编程和软件开发的笔记。机器学习是人工智能的一个重要分支。自然语言处理让计算机能够理解人类语言。',
@@ -100,7 +100,7 @@ describe('autoRecommendPreset — vault language detection', () => {
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
       expect(result.skipped).toBe(false);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
     } finally {
       cleanVault(vaultPath);
     }
@@ -205,14 +205,14 @@ describe('autoRecommendPreset — skip conditions', () => {
 });
 
 describe('autoRecommendPreset — Cyrillic detection', () => {
-  it('Cyrillic-heavy vault → recommends multilingual', async () => {
+  it('Cyrillic-heavy vault → recommends multilingual-quality', async () => {
     const vaultPath = makeTempVault({
       // Russian text
       'russian.md': 'Это заметка о программировании и разработке программного обеспечения. Машинное обучение является важной частью искусственного интеллекта.',
     });
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
     } finally {
       cleanVault(vaultPath);
     }
@@ -221,7 +221,7 @@ describe('autoRecommendPreset — Cyrillic detection', () => {
 
 // v1.7.20 Fix 11 (O8): when Ollama is reachable AND a known multilingual
 // embedding model is already pulled, prefer `multilingual-ollama` over
-// `multilingual` (better MTEB multi score, longer context). Mock the
+// `multilingual-quality` (better MTEB multi score, longer context). Mock the
 // /api/tags response via a fetch stub.
 describe('autoRecommendPreset — O8 Ollama-aware multilingual recommendation', () => {
   let originalFetch: typeof globalThis.fetch;
@@ -255,20 +255,22 @@ describe('autoRecommendPreset — O8 Ollama-aware multilingual recommendation', 
     }
   });
 
-  it('non-English vault + Ollama unreachable → falls back to multilingual', async () => {
+  it('non-English vault + Ollama unreachable → falls back to multilingual-quality', async () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED')) as typeof globalThis.fetch;
     const vaultPath = makeTempVault({
       'arabic.md': 'مرحبا، كيف حالك اليوم؟ أنا بخير شكراً لك. هذا النص يحتوي على كثير من الكلمات العربية لأغراض الاختبار.',
     });
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
+      expect(result.reason).toContain('~280 MB');
+      expect(result.reason).toContain('retrieves better');
     } finally {
       cleanVault(vaultPath);
     }
   });
 
-  it('non-English vault + Ollama reachable but no embedding model pulled → falls back to multilingual', async () => {
+  it('non-English vault + Ollama reachable but no embedding model pulled → falls back to multilingual-quality', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -280,7 +282,7 @@ describe('autoRecommendPreset — O8 Ollama-aware multilingual recommendation', 
     });
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
     } finally {
       cleanVault(vaultPath);
     }
@@ -319,13 +321,14 @@ describe('autoRecommendPreset — non-English Latin-script and other scripts', (
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
   });
 
-  it('Croatian vault → multilingual, reason names the Latin-script split', async () => {
+  it('Croatian vault → multilingual-quality, reason names the Latin-script split', async () => {
     const vaultPath = makeTempVault({ 'a.md': CROATIAN, 'b.md': CROATIAN, 'c.md': ENGLISH });
     try {
       const result = await autoRecommendPreset({}, vaultPath, undefined);
-      expect(result.preset).toBe('multilingual');
+      expect(result.preset).toBe('multilingual-quality');
       expect(result.reason).toBe(
-        'vault scan (2 of 3 classifiable notes (67%) look non-English (0 non-Latin script, 2 Latin-script non-English))',
+        'vault scan (2 of 3 classifiable notes (67%) look non-English (0 non-Latin script, 2 Latin-script non-English); ' +
+          'multilingual-quality is a larger download (~280 MB) than multilingual (~135 MB) but retrieves better)',
       );
     } finally {
       cleanVault(vaultPath);
@@ -335,10 +338,10 @@ describe('autoRecommendPreset — non-English Latin-script and other scripts', (
   it.each([
     ['Korean', '오늘은 하루 종일 프로젝트 작업을 했다. 생각보다 진행이 느려서 내일은 가장 중요한 일부터 먼저 끝내려고 한다.'],
     ['Greek', 'Σήμερα διάβασα για την ιστορία της αρχαίας Αθήνας και τη γέννηση της δημοκρατίας.'],
-  ])('%s vault (scripts the old range table missed) → multilingual', async (_l, text) => {
+  ])('%s vault (scripts the old range table missed) → multilingual-quality', async (_l, text) => {
     const vaultPath = makeTempVault({ 'note.md': text });
     try {
-      expect((await autoRecommendPreset({}, vaultPath, undefined)).preset).toBe('multilingual');
+      expect((await autoRecommendPreset({}, vaultPath, undefined)).preset).toBe('multilingual-quality');
     } finally {
       cleanVault(vaultPath);
     }

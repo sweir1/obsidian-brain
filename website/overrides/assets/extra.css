@@ -18,3 +18,72 @@
 .md-source__fact--forks {
   display: none;
 }
+
+/*
+ * Brand colours: violet on a light header, matching the logo, icons and
+ * share card (docs/assets). Light mode: white header, violet links and
+ * accents. Dark mode: a dark violet-tinted header, lighter violet links.
+ */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #ffffff;
+  --md-primary-fg-color--light: #f5f3ff;
+  --md-primary-fg-color--dark: #eceaf1;
+  --md-primary-bg-color: #1f1b2e;
+  --md-primary-bg-color--light: #1f1b2eb3;
+  --md-accent-fg-color: #6d28d9;
+  --md-accent-fg-color--transparent: #7c3aed1a;
+  --md-typeset-a-color: #7c3aed;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 262;
+  --md-primary-fg-color: #1d1a2b;
+  --md-primary-fg-color--light: #2a2540;
+  --md-primary-fg-color--dark: #15121f;
+  --md-primary-bg-color: #ede9fe;
+  --md-primary-bg-color--light: #ede9feb3;
+  --md-accent-fg-color: #a78bfa;
+  --md-accent-fg-color--transparent: #a78bfa1a;
+  --md-typeset-a-color: #a78bfa;
+}
+
+/* A white header needs an edge to separate it from the page. */
+[data-md-color-scheme="default"] .md-header,
+[data-md-color-scheme="default"] .md-tabs {
+  border-bottom: 1px solid #eceaf1;
+}
+
+/*
+ * Material colours buttons and the page-load progress bar with the header
+ * colour, which is white here (and dark in dark mode) — give them the brand
+ * violet instead so they stay visible.
+ */
+[data-md-color-scheme="default"] { --ob-violet: #7c3aed; --ob-violet-strong: #6d28d9; --ob-on-violet: #ffffff; }
+[data-md-color-scheme="slate"] { --ob-violet: #a78bfa; --ob-violet-strong: #c4b5fd; --ob-on-violet: #1d1a2b; }
+
+.md-typeset .md-button {
+  color: var(--ob-violet);
+  border-color: var(--ob-violet);
+}
+.md-typeset .md-button--primary {
+  background-color: var(--ob-violet);
+  border-color: var(--ob-violet);
+  color: var(--ob-on-violet);
+}
+.md-typeset .md-button:focus,
+.md-typeset .md-button:hover {
+  background-color: var(--ob-violet-strong);
+  border-color: var(--ob-violet-strong);
+  color: var(--ob-on-violet);
+}
+.md-progress {
+  background-color: var(--ob-violet);
+}
+
+/* The search box on a white header: a light field rather than a grey one. */
+[data-md-color-scheme="default"] .md-search__form {
+  background-color: #f3f1f8;
+}
+[data-md-color-scheme="default"] .md-search__form:hover {
+  background-color: #eceaf1;
+}

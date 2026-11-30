@@ -7,7 +7,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './register.js';
 import { runBackgroundReindex } from './background-reindex.js';
 import type { ServerContext } from '../context.js';
-import { resolveNodeName } from '../resolve/name-match.js';
+import { resolveUniqueNote } from '../resolve/name-match.js';
 import { editNote, bulkEditNote, applyEdit, type EditMode } from '../vault/editor.js';
 import { previewStore } from './preview-store.js';
 import { editBuffer } from './edit-buffer.js';
@@ -41,7 +41,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
     'edit_note',
     "Modify an existing note. Supports six edit modes: append (add to end; defensively inserts a leading newline if the source didn't end with one), prepend (insert after frontmatter if present, otherwise at file start), replace_window (find a block of text and replace it — optionally fuzzy; fuzzy extends match to consume trailing .?! so the replacement has no doubled punctuation), patch_heading (insert or replace content under a specific heading; `headingOp: 'before' | 'after'` inserts immediately before/after the heading line — use `before` on the NEXT heading to append to a section's end; `headingOp: 'replace'` with `scope: 'section'` (default) replaces to the next same-or-higher heading or EOF — CAREFUL on the LAST heading, this consumes everything below including content separated by blank lines — pass `scope: 'body'` to stop at the first blank line after the body; if the target heading text appears MORE THAN ONCE the call throws MultipleMatches listing each occurrence with its line number — pass `headingIndex: 0 | 1 | ...` (0-indexed, top-to-bottom) to pick one), patch_frontmatter (set a single YAML key; pass `value: null` to clear — or from XML-stringifying clients use `valueJson: 'null'` for true null, `valueJson: 'true'` for a real boolean, `valueJson: '42'` for a number, `valueJson: '[\"a\"]'` for an array; `valueJson` wins over `value` when both are set), at_line (insert or replace at a 1-indexed line number that counts from file start including frontmatter lines). Pass `edits` (array) to apply multiple edits atomically — all succeed or none are written.",
     {
-      name: z.string().describe('Path or fuzzy match of the note to edit.'),
+      name: z.string().describe('Note to edit. Path, exact title (any case) or alias — a partial-name match is refused rather than acted on.'),
       mode: z.enum([
         'append',
         'prepend',
@@ -63,7 +63,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
       value: z.unknown().optional().describe('For `patch_frontmatter`: value to set. Use `null` to clear a key. Prefer `valueJson` from clients that stringify params.'),
       valueJson: z.string().optional().describe('For `patch_frontmatter`: JSON-encoded value (wins over `value`). Use `"null"` to clear, `"true"` for boolean, `"42"` for number.'),
       line: z.number().int().positive().optional().describe('For `at_line`: 1-indexed line number (counts from file start including frontmatter).'),
-      lineOp: z.enum(['before', 'after', 'replace']).optional().describe('For `at_line`: insert before/after the target line, or replace it. Default `replace`.'),
+      lineOp: z.enum(['before', 'after', 'replace']).optional().describe('For `at_line`: insert before/after the target line, or replace it. Default `after`.'),
       dryRun: z.boolean().optional().describe(
         'If true, return a unified-diff preview without writing. Pass the returned previewId to apply_edit_preview to commit.',
       ),
@@ -75,16 +75,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
       ),
     },
     async (args) => {
-      const matches = resolveNodeName(args.name, ctx.db);
-      if (matches.length === 0) throw new Error(`No note found matching "${args.name}"`);
-      const first = matches[0]!;
-      const weak = first.matchType === 'substring'
-        || first.matchType === 'case-insensitive'
-        || first.matchType === 'alias';
-      if (matches.length > 1 && weak) {
-        const cands = matches.slice(0, 10).map((m) => `- ${m.title} (${m.nodeId})`).join('\n');
-        throw new Error(`Multiple notes match "${args.name}". Please be more specific. Candidates:\n${cands}`);
-      }
+      const first = resolveUniqueNote(args.name, ctx.db, { allowFuzzy: false });
 
       // --- bulk edits branch: apply array of edits atomically ---
       if (args.edits !== undefined && args.edits.length > 0) {
@@ -191,6 +182,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
         }
         const applied = applyEdit(original, editMode);
         const diff = createPatch(first.nodeId, original, applied.next, 'original', 'proposed');
+        const dryRunMode = isBufferRetry ? 'replace_window' : (args.mode as string);
         const previewId = `prev_${randomUUID()}`;
         previewStore.set({
           previewId,
@@ -198,10 +190,10 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
           originalContent: original,
           proposedContent: applied.next,
           diff,
-          mode: args.mode as string,
+          mode: dryRunMode,
           createdAt: Date.now(),
         });
-        return { dryRun: true, previewId, path: first.nodeId, diff, mode: args.mode as string };
+        return { dryRun: true, previewId, path: first.nodeId, diff, mode: dryRunMode };
       }
       // --- end dryRun branch ---
 
@@ -263,6 +255,7 @@ export function registerEditNoteTool(server: McpServer, ctx: ServerContext): voi
 
       return payload;
     },
+    { annotations: { title: 'Edit note', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } },
   );
 }
 

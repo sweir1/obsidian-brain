@@ -7,8 +7,7 @@ import { join } from 'node:path';
  * docs prose. Phrases like "since v1.4.0" / "added in v1.7.0" / "as of v1.6.5"
  * rot the moment a feature ships further back than the doc remembers.
  *
- * Allowed: CHANGELOG (the version history), roadmap (forward-looking),
- * migration-aaronsb.md (cross-references a different project's versions).
+ * Allowed: CHANGELOG (the version history) and roadmap (forward-looking).
  *
  * External dependency contracts ("Obsidian ≥ 1.10.0", "plugin v0.2.0+",
  * "Node ≥ 20") stay — those ARE the contract users need to satisfy. The
@@ -22,7 +21,6 @@ describe('no obsidian-brain version refs in non-CHANGELOG docs prose', () => {
   const ALLOWLIST = new Set([
     'docs/CHANGELOG.md',
     'docs/roadmap.md',
-    'docs/migration-aaronsb.md',
   ]);
 
   // Match phrases like "since v1.4.0", "added in v1.7", "as of v1.6.5".

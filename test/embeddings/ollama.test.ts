@@ -918,3 +918,18 @@ describe('OllamaEmbedder', () => {
     });
   });
 });
+
+describe('OllamaEmbedder normalises vectors', () => {
+  it('returns unit-length vectors even when Ollama returns raw ones (nomic-embed-text is ~20 long)', async () => {
+    const raw = [12, -9, 15, 4];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ embedding: raw }), { status: 200 })));
+    const { OllamaEmbedder } = await import('../../src/embeddings/ollama.js');
+    const e = new OllamaEmbedder('http://ollama:11434', 'nomic-embed-text', 4, 2048);
+    const v = await e.embed('hello', 'document');
+    expect(Math.hypot(...v)).toBeCloseTo(1, 6);
+    const norm = Math.hypot(...raw);
+    Array.from(v).forEach((x, i) => expect(x).toBeCloseTo(raw[i]! / norm, 6)); // same direction
+    vi.unstubAllGlobals();
+  });
+});
+

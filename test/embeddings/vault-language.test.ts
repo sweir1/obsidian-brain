@@ -120,7 +120,7 @@ describe('languageMismatchWarning', () => {
     expect(w!.code).toBe('language_mismatch');
     expect(w!.message).toMatch(/^Most of your notes don't look English \(3 of 4 classifiable notes \(75%\)/);
     expect(w!.message).toContain('English-only model (Xenova/bge-small-en-v1.5)');
-    expect(w!.message).toContain('EMBEDDING_PRESET=multilingual (or multilingual-ollama / multilingual-openai)');
+    expect(w!.message).toContain('EMBEDDING_PRESET=multilingual-quality (or multilingual / multilingual-ollama / multilingual-openai)');
   });
 
   it('minority non-English (≥20%, ≤50%) → "About N%" wording', () => {

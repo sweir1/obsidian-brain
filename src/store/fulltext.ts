@@ -23,7 +23,31 @@ export function searchFullText(
   query: string,
   limit = 20,
 ): SearchResult[] {
-  const rows = db
+  // Blank, wildcard-only or punctuation-only queries have nothing to match
+  // and are FTS5 syntax errors ('' / '*' / '**') — answer with no hits.
+  if (!/[\p{L}\p{N}]/u.test(query)) return [];
+  const escaped = escapeFts5Query(query);
+  let rows: FtsRow[];
+  try {
+    rows = runFts(db, escaped, limit);
+  } catch (err) {
+    // Barewords pass through unquoted so FTS5 syntax (AND / OR / NEAR,
+    // prefix*) keeps working — but a dangling operator (`foo AND`, `NOT x`,
+    // `*foo`) is a syntax error. Retry those as a literal phrase.
+    if (escaped.startsWith('"') || !/fts5|unknown special query/i.test(String(err))) throw err;
+    rows = runFts(db, `"${query.replace(/"/g, '""')}"`, limit);
+  }
+
+  return rows.map((row) => ({
+    nodeId: row.id,
+    title: row.title,
+    score: -row.score,
+    excerpt: row.excerpt ?? '',
+  }));
+}
+
+function runFts(db: DatabaseHandle, match: string, limit: number): FtsRow[] {
+  return db
     .prepare(
       `SELECT n.id, n.title,
               bm25(nodes_fts, 5.0, 1.0) AS score,
@@ -34,12 +58,5 @@ export function searchFullText(
         ORDER BY score
         LIMIT ?`,
     )
-    .all(escapeFts5Query(query), limit) as FtsRow[];
-
-  return rows.map((row) => ({
-    nodeId: row.id,
-    title: row.title,
-    score: -row.score,
-    excerpt: row.excerpt ?? '',
-  }));
+    .all(match, limit) as FtsRow[];
 }

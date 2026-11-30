@@ -3,7 +3,7 @@
   "name": "io.github.sweir1/obsidian-brain",
   "title": "Obsidian Brain",
   "description": "Obsidian MCP server: semantic search, knowledge graph, and vault editing. No plugin required.",
-  "websiteUrl": "https://sweir1.github.io/obsidian-brain/",
+  "websiteUrl": "https://obsidianbrain.dev/",
   "repository": {
     "url": "https://github.com/sweir1/obsidian-brain",
     "source": "github"
@@ -39,7 +39,7 @@
         },
         {
           "name": "DATA_DIR",
-          "description": "Where to store the SQLite index + embedding cache. Defaults to $XDG_DATA_HOME/obsidian-brain or ~/.local/share/obsidian-brain.",
+          "description": "Where to store the SQLite index. Defaults to $XDG_DATA_HOME/obsidian-brain or ~/.local/share/obsidian-brain. (Downloaded embedding models live in the transformers.js cache — set TRANSFORMERS_CACHE to move it.)",
           "isRequired": false,
           "format": "string"
         },
@@ -191,7 +191,7 @@
         },
         {
           "name": "OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS",
-          "description": "Override the adaptive chunk-size budget (in tokens). When set, this beats the capacity probed from the model's tokenizer or Ollama /api/show. Use for debugging or for models with stale tokenizer configs.",
+          "description": "Override the chunk-size budget (in tokens). When set, this beats the capacity probed from the model's tokenizer or Ollama /api/show, and the 512-token cap applied to models whose window exceeds 1,024 tokens. Use to choose larger chunks for a long-context model, or for models with stale tokenizer configs.",
           "isRequired": false,
           "format": "number"
         },

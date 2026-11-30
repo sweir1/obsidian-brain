@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for taking the time to report a bug. The fields below cover the most common root causes — filling them in up front usually cuts triage back-and-forth in half.
 
-        Before opening: please check [Troubleshooting](https://sweir1.github.io/obsidian-brain/troubleshooting/) for known issues (PATH, Full Disk Access, stale npx cache, native-module ABI mismatch).
+        Before opening: please check [Troubleshooting](https://obsidianbrain.dev/troubleshooting/) for known issues (PATH, Full Disk Access, stale npx cache, native-module ABI mismatch).
 
   - type: input
     id: version

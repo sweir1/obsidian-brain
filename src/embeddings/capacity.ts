@@ -17,7 +17,10 @@ debugLog('module-load: src/embeddings/capacity.ts');
 export interface EmbedderCapacity {
   advertisedMaxTokens: number;
   discoveredMaxTokens: number;
-  /** Floor(0.9 × min(advertised, discovered)) — safe operating budget. */
+  /**
+   * Floor(0.9 × min(advertised, discovered)) — safe operating budget, with
+   * long-context models capped (see `LONG_CONTEXT_CHUNK_CAP_TOKENS`).
+   */
   chunkBudgetTokens: number;
   /** chunkBudgetTokens × charsPerTokenEstimate — char limit for chunker. */
   chunkBudgetChars: number;
@@ -42,18 +45,21 @@ export interface EmbedderCapacity {
  */
 const CHARS_PER_TOKEN = 2.5;
 
+/**
+ * Chunk-size cap for long-context models. Retrieval works best with chunks of
+ * a few hundred tokens; sizing chunks to a 2k–32k-token context window made
+ * whole notes into single chunks, so search couldn't point at the section
+ * that matched. Models whose window exceeds `LONG_CONTEXT_THRESHOLD_TOKENS`
+ * are chunked as if their limit were `LONG_CONTEXT_CHUNK_CAP_TOKENS`. Models
+ * at or below the threshold (the 512/514-token defaults) are unaffected, and
+ * an explicit `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS` override is always honoured.
+ */
+export const LONG_CONTEXT_THRESHOLD_TOKENS = 1024;
+export const LONG_CONTEXT_CHUNK_CAP_TOKENS = 512;
+
 /** Fallback advertised token limit when nothing can be determined. */
 const FALLBACK_MAX_TOKENS = 512;
 
-/**
- * Hard floor on `discovered_max_tokens`. v1.7.2 shipped an unfloored ratchet
- * (one freak chunk on a long note could halve the budget down to ~115),
- * cascading more chunks into "too long" → more ratcheting → runaway. Below
- * 256 tokens (~640 chars) embeddings produce single-sentence chunks that
- * destroy retrieval quality, so we never let the ratchet go lower. Each
- * full reindex pass also calls `resetDiscoveredCapacity` to wipe drift.
- */
-export const MIN_DISCOVERED_TOKENS = 256;
 
 // ---------------------------------------------------------------------------
 // Embedder type narrowing
@@ -234,12 +240,15 @@ function upsertCapability(
 // Budget computation
 // ---------------------------------------------------------------------------
 
-function computeBudget(
+export function computeBudget(
   advertised: number,
   discovered: number,
   method: EmbedderCapacity['method'],
 ): EmbedderCapacity {
-  const chunkBudgetTokens = Math.floor(0.9 * Math.min(advertised, discovered));
+  const limit = Math.min(advertised, discovered);
+  const capped =
+    method !== 'manual' && limit > LONG_CONTEXT_THRESHOLD_TOKENS ? LONG_CONTEXT_CHUNK_CAP_TOKENS : limit;
+  const chunkBudgetTokens = Math.floor(0.9 * capped);
   const chunkBudgetChars = Math.floor(chunkBudgetTokens * CHARS_PER_TOKEN);
   return { advertisedMaxTokens: advertised, discoveredMaxTokens: discovered, chunkBudgetTokens, chunkBudgetChars, method };
 }
@@ -414,37 +423,3 @@ export function clearFailedChunk(db: DatabaseHandle, chunkId: string): void {
   db.prepare('DELETE FROM failed_chunks WHERE chunk_id = ?').run(chunkId);
 }
 
-/**
- * Reduce the cached discovered_max_tokens for the embedder by recording
- * a lower bound inferred from a failed chunk's token count. The new
- * discovered value is halved relative to the failing token count so the
- * next index pass tries meaningfully smaller chunks.
- *
- * This is a one-way ratchet — we never increase the discovered bound via
- * this function.
- */
-export function reduceDiscoveredMaxTokens(
-  db: DatabaseHandle,
-  embedder: Embedder,
-  failedChunkTokenCount: number,
-): void {
-  const embedderId = embedder.modelIdentifier();
-  const hash = modelHash(embedder);
-  // Floor at min(MIN_DISCOVERED_TOKENS, advertised) — see the constant's
-  // docstring. For models that advertise less than the floor (rare; e.g.,
-  // a 128-token testing stub), clamp at advertised so we don't claim a
-  // higher capacity than the model supports.
-  const cached = loadCachedCapability(db, embedderId, hash);
-  const advertised = cached?.advertised_max_tokens ?? FALLBACK_MAX_TOKENS;
-  const floor = Math.min(MIN_DISCOVERED_TOKENS, advertised);
-  const newDiscovered = Math.max(floor, Math.floor(failedChunkTokenCount / 2));
-
-  db.prepare(
-    `INSERT INTO embedder_capability (embedder_id, model_hash, advertised_max_tokens, discovered_max_tokens, discovered_at, method)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(embedder_id, model_hash) DO UPDATE SET
-       discovered_max_tokens = MIN(COALESCE(discovered_max_tokens, ?), ?),
-       discovered_at = excluded.discovered_at,
-       method = excluded.method`,
-  ).run(embedderId, hash, newDiscovered, newDiscovered, Date.now(), 'probe', newDiscovered, newDiscovered);
-}

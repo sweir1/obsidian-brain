@@ -353,10 +353,10 @@ describe('tools/vault_health', () => {
     expect(DEFAULT_FINDINGS_LIMIT).toBe(50);
   });
 
-  it('next_actions: reindex, create_note for the most-linked missing target, read_note, link_notes, move_note', async () => {
+  it('next_actions: reindex, create_note for the most-linked missing target, read_note, search (orphan link candidates), move_note', async () => {
     const out = await callTool(makeCtx(db, vault));
     const actions = out.context.next_actions as Array<{ tool: string; args: Record<string, unknown>; reason: string }>;
-    expect(actions.map((a) => a.tool)).toEqual(['reindex', 'create_note', 'read_note', 'link_notes', 'move_note']);
+    expect(actions.map((a) => a.tool)).toEqual(['reindex', 'create_note', 'read_note', 'search', 'move_note']);
     expect(actions[0]!.args).toEqual({});
     expect(actions[0]!.reason).toContain('3 files differ');
     expect(actions[1]!.args).toEqual({ title: 'Missing Idea', content: '' });
@@ -364,8 +364,9 @@ describe('tools/vault_health', () => {
     // `[[#Local]]` in Hub (legacy `_stub/.md` form) has no matching heading in Hub itself.
     expect(actions[2]!.args).toEqual({ name: 'Hub.md', mode: 'full' });
     expect(actions[2]!.reason).toContain('Hub.md links to Hub.md#Local');
-    expect(actions[3]!.args).toEqual({ source: 'Archive/Notes.md' });
-    expect(actions[4]!.args).toEqual({ source: 'Projects/Notes.md' });
+    expect(Object.keys(actions[3]!.args)).toEqual(['query']);
+    expect(actions[3]!.reason).toContain('source: "Archive/Notes.md"');
+    expect(actions[4]!.args).toEqual({ source: 'Projects/Notes.md', destination: 'Projects/Notes (Projects).md' });
   });
 
   it('next_actions: a path-qualified missing target suggests a directory; singular wording', () => {
@@ -392,7 +393,7 @@ describe('tools/vault_health', () => {
     expect(ctx.next_actions![0]!.reason).toContain('1 file differ');
     expect(ctx.next_actions![1]!.args).toEqual({ title: 'Thing', content: '', directory: 'Sub' });
     expect(ctx.next_actions![1]!.reason).toContain('1 note links to');
-    expect(ctx.next_actions![2]!.args).toEqual({ source: 'X.md' });
+    expect(ctx.next_actions![2]!.args).toEqual({ source: 'X.md', destination: 'X 2.md' });
   });
 
   it('a clean vault returns no findings and no next_actions', async () => {

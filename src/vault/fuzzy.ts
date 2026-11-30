@@ -1,11 +1,8 @@
 /**
  * Fuzzy text matching based on Levenshtein distance.
  *
- * Ported from aaronsb/obsidian-mcp-plugin's `src/utils/fuzzy-match.ts`, but
- * adapted to work on raw strings instead of line-indexed content. Whereas
- * aaronsb's version returned line numbers (because the Obsidian editor wants
- * to highlight lines), this version returns character offsets so the caller
- * can perform in-place substring substitution.
+ * Works on raw strings and returns character offsets (not line numbers),
+ * so the caller can perform in-place substring substitution.
  *
  * Two-stage approach:
  *   1. Direct substring search (case-insensitive).
@@ -99,8 +96,8 @@ export function fuzzyFind(
 
   // Stage 2: sliding window Levenshtein over word groups.
   //
-  // We scan the haystack by lines to mirror aaronsb's original layout, but
-  // translate line-local word offsets back into absolute character offsets.
+  // We scan the haystack by lines and translate line-local word offsets
+  // back into absolute character offsets.
   const needleWords = needle.trim().split(/\s+/).filter(Boolean);
   const needleLen = Math.max(1, needleWords.length);
   const lines = haystack.split('\n');

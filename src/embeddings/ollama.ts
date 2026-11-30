@@ -1,4 +1,5 @@
 import type { Embedder, EmbedderMetadata } from './types.js';
+import { l2Normalize } from './vector.js';
 import { DEFAULT_OLLAMA_MODEL } from './presets.js';
 import { debugLog } from '../util/debug-log.js';
 import { logger } from '../util/logger.js';
@@ -460,9 +461,12 @@ export class OllamaEmbedder implements Embedder {
    * sends, so the vectors are identical to the one-at-a-time path.
    *
    * `/api/embed` (which accepts `input: string[]`) is deliberately not used:
-   * it returns L2-normalised vectors and silently truncates over-long input
-   * by default, so switching would change every stored vector and turn
-   * "too long" chunk failures into silent truncation.
+   * it silently truncates over-long input by default (it errors only with
+   * `truncate: false`), whereas `/api/embeddings` with `num_ctx` reliably
+   * returns "the input length exceeds the context length", which the indexer
+   * answers by splitting the chunk. Never use Ollama's `/v1/embeddings`: it
+   * always truncates. Vector direction is identical across all three
+   * endpoints; we normalise on our side.
    */
   async embedBatch(texts: string[], taskType: 'document' | 'query' = 'document'): Promise<Float32Array[]> {
     return mapWithConcurrency(texts, OllamaEmbedder.BATCH_CONCURRENCY, (text) => this.embed(text, taskType));
@@ -533,7 +537,11 @@ export class OllamaEmbedder implements Embedder {
           `The model may not be an embedding model — try "nomic-embed-text" or "mxbai-embed-large".`,
       );
     }
-    const vec = new Float32Array(embedding);
+    // `/api/embeddings` returns raw, unnormalised vectors for some models
+    // (nomic-embed-text: length ~20). The index ranks by L2 distance, which
+    // only matches cosine ranking for unit vectors, and every other embedder
+    // returns unit vectors — so normalise here.
+    const vec = l2Normalize(embedding);
     if (this.cachedDim === undefined) {
       this.cachedDim = vec.length;
     } else if (this.cachedDim !== vec.length) {

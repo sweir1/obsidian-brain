@@ -1,5 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 
 export function registerActiveNoteTool(
@@ -14,5 +14,6 @@ export function registerActiveNoteTool(
     async () => {
       return ctx.obsidian.active();
     },
+    { annotations: { title: 'Active note in Obsidian', ...READ_ONLY_TOOL } },
   );
 }

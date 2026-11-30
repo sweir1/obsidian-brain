@@ -17,7 +17,7 @@ Use `EMBEDDING_PRESET` to choose a named model without memorising Hugging Face p
 | `english-fast` | `MongoDB/mdbr-leaf-ir` | 768 | ~22 MB | Apache-2.0 | Retrieval-tuned 23M-param distillation of `mxbai-embed-large-v1` (Matryoshka student). Asymmetric — `Represent this sentence for searching relevant passages: ` query prefix applied automatically. Sister model `MongoDB/mdbr-leaf-mt` is for general/clustering; `-ir` is what we wire here for RAG. |
 | `english-quality` | `Xenova/bge-base-en-v1.5` | 768 | ~110 MB | MIT | Highest English CPU quality. Asymmetric. Over the default size budget but worth it when you have the RAM / disk. |
 | `multilingual` | `Xenova/multilingual-e5-small` | 384 | ~135 MB | MIT | 94 languages. Asymmetric (E5 prefixes auto-applied). |
-| `multilingual-quality` | `Xenova/multilingual-e5-base` | 768 | ~279 MB | MIT | Highest-quality multilingual preset via transformers.js (no Ollama needed) — but see [KNOWN ISSUES](#known-issues) below. Asymmetric. |
+| `multilingual-quality` | `Xenova/multilingual-e5-base` | 768 | ~280 MB | MIT | Highest-quality multilingual preset via transformers.js (no Ollama needed). Asymmetric. See [multilingual-quality and long notes](#multilingual-quality-and-long-notes). |
 | `multilingual-ollama` | `qwen3-embedding:0.6b` (via Ollama) | 1024 | ~600 MB | Apache-2.0 | **Highest-quality multilingual preset.** 100+ languages, 32 768-token context, instruction-aware retrieval. Beats `multilingual-quality` by +5.3pp MTEB-multilingual (64.3 vs 59.0) with 64× the context window. Requires Ollama + `ollama pull qwen3-embedding:0.6b`. |
 | `multilingual-openai` | `Qwen/Qwen3-Embedding-0.6B` (via llama.cpp etc.) | 1024 | ~640 MB | Apache-2.0 | Same weights and quality as `multilingual-ollama`, served over `POST /v1/embeddings` instead — llama.cpp, LM Studio, vLLM or text-embeddings-inference. Pick this one if you already run llama.cpp; it's the only route that takes **GGUF quantised** weights. Requires a running server (`--embedding --pooling last`). See [Embeddings → OpenAI-compatible servers](embeddings.md#alternative-provider-llamacpp-and-other-openai-compatible-servers). |
 
@@ -40,14 +40,14 @@ Example MCP client config with a preset:
 
 ## Quality ranking
 
-MTEB scores from the user's research. Higher is better. Preset names highlighted where applicable.
+MTEB scores. Higher is better. Preset names are in bold.
 
 ### English presets
 
 | Model | Preset | MTEB eng avg |
 |---|---|---|
-| `onnx-community/embeddinggemma-300m-ONNX` | *(BYOM — v1.8.0 preset candidate)* | 0.6524 |
-| `Alibaba-NLP/gte-modernbert-base` | *(BYOM — v1.8.0 preset candidate)* | 0.6421 |
+| `onnx-community/embeddinggemma-300m-ONNX` | *(BYOM — preset candidate)* | 0.6524 |
+| `Alibaba-NLP/gte-modernbert-base` | *(BYOM — preset candidate)* | 0.6421 |
 | `jinaai/jina-embeddings-v5-text-nano` | *(BYOM — future)* | 0.6286 |
 | `Xenova/bge-base-en-v1.5` | **`english-quality`** | 0.6138 |
 | `MongoDB/mdbr-leaf-ir` | **`english-fast`** | retrieval-tuned, distilled from `mxbai-embed-large-v1` |
@@ -65,7 +65,7 @@ MTEB scores from the user's research. Higher is better. Preset names highlighted
 
 ## How model metadata is resolved
 
-Per-model metadata (output dim, max tokens, query / document prefix) is resolved through a 6-step layered chain so canonical presets are zero-network and BYOM models still get the correct prefix without you declaring anything:
+Per-model metadata (output dim, max tokens, query / document prefix) is resolved through a layered chain so canonical presets are zero-network and BYOM models still get the correct prefix without you declaring anything:
 
 0. **User overrides** — `~/.config/obsidian-brain/model-overrides.json`, managed via `npx obsidian-brain models add <id> …` and `models override <id> …`. Topmost layer; survives `npm update`. When a user override fully specifies all three load-bearing fields (`maxTokens`, `queryPrefix`, `documentPrefix`), the resolver short-circuits the rest of the chain entirely — no HF round-trip on first use.
 1. **Hot cache** — `embedder_capability` table in your vault DB. **Lives forever** once written; the cached fields are immutable for a given HF id. Invalidate explicitly with `npx obsidian-brain models refresh-cache` (or `--model <id>` for one entry) when you want to pick up an upstream config correction.
@@ -73,11 +73,11 @@ Per-model metadata (output dim, max tokens, query / document prefix) is resolved
 3. **Live HF fetch** — for BYOM models not in the seed, `getEmbeddingMetadata(modelId)` reads `config.json` + `tokenizer_config.json` + `sentence_bert_config.json` + `config_sentence_transformers.json` + `modules.json` in parallel, plus the upstream `base_model`'s same JSON when the direct repo lacks `prompts`. 5s timeout, 2 retries with backoff.
 4. **Embedder probe + safe defaults** — if HF is unreachable, dim is probed from the loaded ONNX pipeline; max-tokens defaults to 512; symmetry assumed. Stderr warning surfaces the degraded state. Boot continues.
 
-This replaces three hardcoded tables that previously lived in the codebase (a `getTransformersPrefix` family-pattern if/else, a `KNOWN_MAX_TOKENS` validation map, and `dim / symmetric / sizeMb / lang` columns on `EMBEDDING_PRESETS`). Wrong-prefix bugs become impossible because upstream HF configs are now the source of truth, not us.
+Prefixes and token limits come from the models' own upstream configs, not from tables maintained by hand in the code.
 
 ## Bring Your Own Model (BYOM)
 
-The `EMBEDDING_MODEL` env var accepts any Hugging Face model id supported by transformers.js. Set `EMBEDDING_PROVIDER=transformers` (default) or `EMBEDDING_PROVIDER=ollama` depending on the model's available route.
+The `EMBEDDING_MODEL` env var accepts any Hugging Face model id supported by transformers.js, any Ollama model, or the model served by an OpenAI-compatible server. Set `EMBEDDING_PROVIDER` to `transformers` (default), `ollama` or `openai-compatible` depending on the model's available route.
 
 ```json
 {
@@ -147,8 +147,8 @@ Models documented here are not built-in presets but can be used today (or in the
 | `jinaai/jina-embeddings-v5-text-nano` | CC-BY-NC-4.0 | — | 0.6286 | — | Future — no ONNX in official repo (GGUF only); Ollama support pending ([#14641](https://github.com/ollama/ollama/issues/14641)) |
 | `intfloat/multilingual-e5-large-instruct` | MIT | Ollama (community) | — | 0.7781 | **Usable today** via Ollama |
 | `Alibaba-NLP/gte-modernbert-base` | Apache-2.0 | transformers.js | 0.6421 | — | **Usable today**; planned to become `english-longctx` preset in a future release |
-| `onnx-community/embeddinggemma-300m-ONNX` | Gemma Terms | transformers.js / Ollama | 0.6524 | — | **Usable today**; preset candidate for v1.8.0 |
-| `onnx-community/mdbr-leaf-mt-ONNX` | Apache-2.0 | transformers.js | — | — | **Usable today**; best sub-30M on MTEB; preset upgrade candidate for v1.8.0 |
+| `onnx-community/embeddinggemma-300m-ONNX` | Gemma Terms | transformers.js / Ollama | 0.6524 | — | **Usable today**; preset candidate |
+| `onnx-community/mdbr-leaf-mt-ONNX` | Apache-2.0 | transformers.js | — | — | **Usable today**; best sub-30M on MTEB; preset upgrade candidate |
 
 #### intfloat/multilingual-e5-large-instruct — exact recipe
 
@@ -219,38 +219,32 @@ Apache-2.0, 23M parameters — the best sub-30M model on MTEB. ONNX weights avai
 
 Preset upgrade candidate for a future release.
 
-## Known issues
+## multilingual-quality and long notes
 
-### multilingual-quality: token_type_ids bug
+Older docs warned that `multilingual-quality` (`Xenova/multilingual-e5-base`) failed on notes longer than about 400 words with a `"Missing the following inputs: token_type_ids"` error ([transformers.js#267](https://github.com/huggingface/transformers.js/issues/267)). That bug was fixed upstream by [transformers.js PR #403](https://github.com/huggingface/transformers.js/pull/403), released in transformers.js 2.9.0, and obsidian-brain ships a much newer transformers.js. Long multilingual notes embed normally: Croatian, German, Japanese, Russian and Arabic notes of about 1,000 and about 5,000 tokens all produce valid vectors and rank correctly in search. The model reads at most 512 tokens at a time, so long notes are split into chunks first (see [Long-note handling](#long-note-handling) below).
 
-`Xenova/multilingual-e5-base` (the `multilingual-quality` preset) has a known pipeline mismatch in transformers.js ([#267](https://github.com/huggingface/transformers.js/issues/267), [#938](https://github.com/huggingface/transformers.js/issues/938)): notes longer than approximately 400 words trigger a `"Missing the following inputs: token_type_ids"` ONNX shape error. When this happens:
+**Which multilingual preset to pick:**
 
-- The note-level embedding fails and is skipped.
-- The failure is recorded in the `failed_chunks` table and surfaced via the `index_status` tool.
-- A stderr warning is emitted when `EMBEDDING_PRESET=multilingual-quality` is resolved, pointing to this issue.
-
-**Impact**: users with multilingual vaults containing long notes will see those notes missing from semantic search results. The `index_status` tool will show a non-zero `failedChunksTotal`.
-
-**Recommended workaround**: switch to `multilingual-ollama` (`qwen3-embedding:0.6b`), which does not have this limitation, handles 32 768-token context, and scores +5.3pp higher on MTEB multilingual benchmarks. If you'd rather not install Ollama, `multilingual-openai` gives you the same weights over any OpenAI-compatible server (llama.cpp, LM Studio, vLLM).
+- `multilingual-quality` is the best multilingual option that needs nothing extra installed. It's a one-time ~280 MB download (about twice the size of `multilingual`) and retrieves better than `multilingual`.
+- `multilingual-ollama` and `multilingual-openai` (`Qwen3-Embedding-0.6B`) score higher on MTEB multilingual (64.3 vs 59.0) and read up to 32 768 tokens at a time, but they need a separate server: Ollama for `multilingual-ollama`, or llama.cpp, LM Studio, vLLM or another OpenAI-compatible server for `multilingual-openai`.
+- `multilingual` (`Xenova/multilingual-e5-small`, ~135 MB) is the smallest option if disk space or download size matters most.
 
 ```json
 {
   "env": {
     "VAULT_PATH": "/absolute/path/to/your/vault",
-    "EMBEDDING_PRESET": "multilingual-ollama"
+    "EMBEDDING_PRESET": "multilingual-quality"
   }
 }
 ```
 
-If you cannot run Ollama, `multilingual` (`Xenova/multilingual-e5-small`) is more tolerant of longer notes than `multilingual-quality` because its lower capacity means it hits the length limit less often in practice.
-
 ## Long-note handling
 
-obsidian-brain splits notes at markdown headings (H1–H4) and further splits oversized sections on paragraph and sentence boundaries, preserving code fences and `$$…$$` LaTeX blocks. Notes of any length are handled correctly — you do not need to keep notes short for semantic search to work.
+obsidian-brain splits notes at markdown headings (H1–H4) and further splits oversized sections on paragraph and sentence boundaries, keeping code fences and `$$…$$` LaTeX blocks whole where they fit. Notes of any length are handled correctly — you do not need to keep notes short for semantic search to work. A short leftover piece of a split section (typically its last paragraph or sentence) is merged into its neighbour rather than dropped, so no text is left out.
 
-**Token budget** — the chunk size is capped at 90% of the model's advertised `model_max_length` (read from the tokenizer config). This leaves headroom for the task prefix and avoids silent truncation. For Ollama models the budget is derived from `/api/show`.
+**Token budget** — the chunker first aims for 90% of the model's input limit, estimated from the character count. The limit is read from the tokenizer config (`model_max_length`), from `/api/show` for Ollama, from `/props` for llama.cpp, or from the bundled seed. Models that accept more than 1,024 tokens (for example `qwen3-embedding` or `nomic-embed-text`) are chunked as if their limit were 512 tokens, because retrieval works best with chunks of a few hundred tokens. With the default transformers.js models, a second pass then counts each chunk's exact model input with the model's own tokenizer and splits only the chunks that are still over the limit, into pieces that aim for 95% of it. [Chunk size and the model's limit](embeddings.md#chunk-size-and-the-models-limit) has the details.
 
-**TreeRAG parent-heading prefix** (ACL 2025) — each chunk is prefixed with its nearest parent heading path before embedding (e.g. `"Project Alpha > Goals > Q2"`). This improves retrieval for multi-chunk notes by giving the embedder topical context that would otherwise be lost at chunk boundaries.
+**Heading prefix** — each chunk is embedded with its own section heading prepended (the nearest heading above it, not the full heading path), so a chunk from deep inside a long note still carries its topic.
 
 **Override the budget** — if you need a smaller or larger chunk window (e.g. for a model with a stale tokenizer config), set:
 
@@ -258,18 +252,18 @@ obsidian-brain splits notes at markdown headings (H1–H4) and further splits ov
 { "env": { "OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS": "512" } }
 ```
 
-When set, this value overrides the tokenizer-derived budget entirely.
+When set, this value replaces the discovered limit entirely, including the 512-token cap for long-context models.
 
 ## When your embedder is full
 
-Occasionally a chunk is too long for the model even after the budget calculation — for example, a single code block or table that cannot be split further. The fault-tolerant indexer handles this gracefully:
+Ollama and OpenAI-compatible servers reject an input that's too long with an error instead of truncating it. The indexer handles this per chunk:
 
-- **Skip + log, not recurse-halve** — the failing chunk is skipped and logged to stderr. obsidian-brain does not attempt to recursively halve the chunk; industry consensus (NAACL 2025) is that repeated halving produces incoherent sub-chunks with worse retrieval than skipping.
-- **`failed_chunks` table** — every skipped chunk is recorded with its note path, chunk offset, and the error message. The table persists across restarts.
-- **Visible via `index_status`** — the `index_status` MCP tool reports `chunksSkippedInLastRun` so you can see at a glance how many chunks were skipped and whether the count is growing.
-- **Adaptive budget tightening** — each "too long" failure lowers the cached `discovered_max_tokens` value, so subsequent chunks aim for a smaller budget and the same failure is less likely to repeat.
+- **Split and retry** — a chunk the server rejects as too long is split in two at the most natural boundary (paragraph, line, sentence, space) and each half retried, up to six times. Only a piece that still doesn't fit is skipped and recorded with reason `too-long-unsplittable`; it isn't retried on every pass.
+- **The chunk size never shrinks** — one failing chunk doesn't lower the chunk size for the rest of the vault.
+- **`failed_chunks` table** — every skipped chunk is recorded with its chunk id, note path, reason and error message. The table persists across restarts.
+- **Visible via `index_status`** — the `index_status` MCP tool reports `chunksSkippedInLastRun` and the most recent `failedChunks`, so you can see how many chunks were skipped and from which notes.
 
-If you see a non-zero `chunksSkippedInLastRun`, check the notes listed in `failed_chunks` — they typically contain unusually large code blocks or tables. Trimming them or setting `OBSIDIAN_BRAIN_MAX_CHUNK_TOKENS` to a smaller value resolves the issue.
+If `chunksSkippedInLastRun` is non-zero, look at the notes in `failedChunks`. Skips with reason `too-long-unsplittable` are rare; `embed-error` means the embedder failed for some other reason. See [Chunk size and the model's limit](embeddings.md#chunk-size-and-the-models-limit) for how splitting works, including the Hugging Face TEI flag needed for oversized chunks to be split at all.
 
 ## License catalogue
 

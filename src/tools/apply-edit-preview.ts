@@ -49,5 +49,6 @@ export function registerApplyEditPreviewTool(server: McpServer, ctx: ServerConte
         diff: preview.diff,
       };
     },
+    { annotations: { title: 'Apply edit preview', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } },
   );
 }

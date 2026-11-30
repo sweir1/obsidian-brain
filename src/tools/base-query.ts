@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { registerTool } from './register.js';
+import { registerTool, READ_ONLY_TOOL } from './register.js';
 import type { ServerContext } from '../context.js';
 
 const DEFAULT_BASE_TIMEOUT_MS = 30_000;
@@ -58,5 +58,6 @@ export function registerBaseQueryTool(
         { timeoutMs: args.timeoutMs ?? DEFAULT_BASE_TIMEOUT_MS },
       );
     },
+    { annotations: { title: 'Bases query', ...READ_ONLY_TOOL } },
   );
 }

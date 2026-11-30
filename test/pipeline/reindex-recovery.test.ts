@@ -99,33 +99,52 @@ describe('IndexPipeline — v1.7.2 reindex recovery (F1 / F4 / F6)', () => {
   // F1 — Note-level embed fails on a single note
   // -------------------------------------------------------------------------
 
-  it('F1: note-level embed throws → rest of vault indexes, failed_chunks has #note row', async () => {
-    // Two notes: one will fail at note-level embed, one must succeed fully.
-    writeNote(tmpVault, 'failing-note.md', makeMultiSectionNote(2));
-    writeNote(tmpVault, 'passing-note.md', makeMultiSectionNote(2));
+  it("F1: a note's overall vector is the length-weighted mean of its chunk vectors — no separate embed, no #note failures", async () => {
+    writeNote(tmpVault, 'note.md', makeMultiSectionNote(3));
+    // A legacy failure row from when the note vector was embedded separately.
+    bootstrap(db, new InstantMockEmbedder());
+    db.prepare(
+      "INSERT INTO failed_chunks (chunk_id, note_id, reason, error_message, failed_at) VALUES ('note.md#note', 'note.md', 'note-too-long', 'x', 0)",
+    ).run();
 
-    const embedder = new NoteEmbedFailEmbedder(
-      'failing-note',
-      'input length exceeds context length',
+    class DistinctEmbedder extends InstantMockEmbedder {
+      calls: string[] = [];
+      override async embed(text: string): Promise<Float32Array> {
+        this.calls.push(text);
+        const v = new Float32Array(384);
+        v[this.calls.length % 384] = 1; // a different unit vector per chunk
+        return v;
+      }
+    }
+    const embedder = new DistinctEmbedder();
+    await new IndexPipeline(db, embedder).index(tmpVault);
+
+    const chunks = db
+      .prepare("SELECT c.content AS content, v.embedding AS embedding FROM chunks c JOIN chunks_vec v ON v.rowid = c.rowid WHERE c.node_id = 'note.md' ORDER BY c.chunk_index")
+      .all() as Array<{ content: string; embedding: Uint8Array }>;
+    // One embed call per chunk — none for the note as a whole.
+    expect(embedder.calls).toHaveLength(chunks.length);
+
+    const toF32 = (b: Uint8Array) => new Float32Array(new Uint8Array(b).buffer);
+    const expected = new Float64Array(384);
+    let total = 0;
+    for (const c of chunks) {
+      const v = toF32(c.embedding);
+      total += c.content.length;
+      for (let d = 0; d < 384; d++) expected[d] += v[d]! * c.content.length;
+    }
+    let norm = 0;
+    for (let d = 0; d < 384; d++) norm += (expected[d]! / total) ** 2;
+    norm = Math.sqrt(norm);
+    const note = toF32(
+      (db.prepare("SELECT embedding FROM nodes_vec WHERE rowid = (SELECT rowid FROM nodes WHERE id = 'note.md')").get() as { embedding: Uint8Array }).embedding,
     );
-    const pipeline = new IndexPipeline(db, embedder);
-    const stats = await pipeline.index(tmpVault);
+    for (let d = 0; d < 384; d++) expect(note[d]).toBeCloseTo(expected[d]! / total / norm, 5);
 
-    // The vault as a whole still finished (no throw).
-    expect(stats.nodesIndexed).toBe(2);
-
-    // The failing note must have had its note-level embed attempted.
-    expect(embedder.failedTexts.length).toBeGreaterThan(0);
-
-    // failed_chunks table must contain a row for `failing-note.md#note`.
-    const failRow = db
-      .prepare("SELECT * FROM failed_chunks WHERE chunk_id = 'failing-note.md#note'")
-      .get() as { chunk_id: string; reason: string } | undefined;
-    expect(failRow).toBeDefined();
-    expect(failRow?.reason).toMatch(/note-too-long|note-embed-error/);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM failed_chunks WHERE chunk_id = 'note.md#note'").get()).toEqual({ n: 0 });
   });
 
-  it('F1: note-level embed throws → setSyncMtime IS called for the failing note', async () => {
+  it('F1: a chunk embed fails → setSyncMtime IS still called for the note', async () => {
     writeNote(tmpVault, 'mtime-fail-note.md', makeMultiSectionNote(1));
 
     const embedder = new NoteEmbedFailEmbedder(
@@ -135,7 +154,7 @@ describe('IndexPipeline — v1.7.2 reindex recovery (F1 / F4 / F6)', () => {
     const pipeline = new IndexPipeline(db, embedder);
     await pipeline.index(tmpVault);
 
-    // sync.mtime must be present even though note-level embed failed.
+    // sync.mtime must be present even though a chunk failed to embed.
     const mtime = getSyncMtime(db, 'mtime-fail-note.md');
     expect(mtime).toBeDefined();
     expect(typeof mtime).toBe('number');

@@ -120,34 +120,16 @@ export function chunkMarkdown(content: string, config: ChunkerConfig = DEFAULT_C
   const stripped = stripFrontmatter(content);
   if (!stripped.trim()) return [];
 
-  const { text: safe, protectedRegions } = protectRegions(stripped, config);
-  const byToken = new Map(protectedRegions.map((r) => [r.token, r.text]));
-  const measure = makeRestoredMeasure(protectedRegions, byToken);
-
-  const sections = splitByHeadings(safe, config.headingSplitDepth);
-
   const rawChunks: Array<Omit<Chunk, 'chunkIndex' | 'contentHash'>> = [];
-  for (const section of sections) {
-    const pieces = splitOversize(section.content, config, measure);
-    for (const piece of pieces) {
-      const restored = restoreProtected(piece, byToken).trim();
-      // Upper-bound re-check after restore. Without it a short sentinel can
-      // stand in for a 100+ KB code fence, pass every size check, and then
-      // expand back into a chunk that wedges the embedder's tokenizer.
-      const parts = restored.length > config.chunkSize
-        ? splitRestoredOversize(restored, config.chunkSize)
-        : [restored];
-      for (const part of parts) {
-        const content = part.trim();
-        if (content.length < config.minChunkChars) continue;
-        rawChunks.push({
-          heading: section.heading,
-          headingLevel: section.headingLevel,
-          content,
-          startLine: section.startLine,
-          endLine: section.endLine,
-        });
-      }
+  for (const { section, parts } of sectionParts(stripped, config)) {
+    for (const content of keepShortPieces(parts, config.minChunkChars, config.chunkSize)) {
+      rawChunks.push({
+        heading: section.heading,
+        headingLevel: section.headingLevel,
+        content,
+        startLine: section.startLine,
+        endLine: section.endLine,
+      });
     }
   }
 
@@ -158,8 +140,182 @@ export function chunkMarkdown(content: string, config: ChunkerConfig = DEFAULT_C
     content: c.content,
     startLine: c.startLine,
     endLine: c.endLine,
-    contentHash: sha256(`${c.heading ?? ''} ${c.content}`),
+    contentHash: chunkContentHash(c.heading, c.content),
   }));
+}
+
+/**
+ * Each heading section of a (frontmatter-stripped) note with the pieces it
+ * splits into, before short pieces are dealt with. Steps 2–5 of
+ * `chunkMarkdown`.
+ */
+function sectionParts(stripped: string, config: ChunkerConfig): Array<{ section: Section; parts: string[] }> {
+  const { text: safe, protectedRegions } = protectRegions(stripped, config);
+  const byToken = new Map(protectedRegions.map((r) => [r.token, r.text]));
+  const measure = makeRestoredMeasure(protectedRegions, byToken);
+  return splitByHeadings(safe, config.headingSplitDepth).map((section) => {
+    const parts: string[] = [];
+    for (const piece of splitOversize(section.content, config, measure)) {
+      const restored = restoreProtected(piece, byToken).trim();
+      // Upper-bound re-check after restore. Without it a short sentinel can
+      // stand in for a 100+ KB code fence, pass every size check, and then
+      // expand back into a chunk that wedges the embedder's tokenizer.
+      const split = restored.length > config.chunkSize ? splitRestoredOversize(restored, config.chunkSize) : [restored];
+      for (const part of split) {
+        const content = part.trim();
+        if (content) parts.push(content);
+      }
+    }
+    return { section, parts };
+  });
+}
+
+/**
+ * Deal with pieces shorter than `min` characters. A section that is short
+ * as a whole is left out, as always. But a short piece of a section that
+ * had to be split — typically its last paragraph or sentence — is part of
+ * a longer text: it's merged into the piece before it (or, for a first
+ * piece, the one after), or kept on its own when that would make the
+ * neighbour too big. It's never dropped: before 1.8.5 it was, and that text
+ * was missing from semantic search.
+ */
+export function keepShortPieces(parts: string[], min: number, size: number): string[] {
+  if (parts.length <= 1) return parts.filter((p) => p.length >= min);
+  const out: string[] = [];
+  let carry = '';
+  for (const part of parts) {
+    // A short piece carried forward goes on its own if the next piece has
+    // no room for it — merging must never make a chunk bigger than `size`.
+    if (carry && carry.length + 2 + part.length > size) {
+      out.push(carry);
+      carry = '';
+    }
+    const cur = carry ? `${carry}\n\n${part}` : part;
+    carry = '';
+    if (cur.length >= min) {
+      out.push(cur);
+      continue;
+    }
+    const prev = out.at(-1);
+    if (prev !== undefined && prev.length + 2 + cur.length <= size) out[out.length - 1] = `${prev}\n\n${cur}`;
+    else carry = cur;
+  }
+  if (carry) {
+    const prev = out.at(-1);
+    if (prev !== undefined && prev.length + 2 + carry.length <= size) out[out.length - 1] = `${prev}\n\n${carry}`;
+    else out.push(carry);
+  }
+  return out;
+}
+
+/**
+ * True when chunking `content` before 1.8.5 dropped text: a section that had
+ * to be split left a piece shorter than `minChunkChars`. Used by the
+ * one-time index repair to find the notes to re-chunk.
+ */
+export function lostShortPieces(content: string, config: ChunkerConfig): boolean {
+  return shortSplitPieces(content, config).length > 0;
+}
+
+/** The pieces `lostShortPieces` is about: short pieces of sections that had to be split. */
+export function shortSplitPieces(content: string, config: ChunkerConfig): string[] {
+  if (!content) return [];
+  const stripped = stripFrontmatter(content);
+  if (!stripped.trim()) return [];
+  return sectionParts(stripped, config).flatMap(({ parts }) =>
+    parts.length > 1 ? parts.filter((p) => p.length < config.minChunkChars) : [],
+  );
+}
+
+/**
+ * Content hash of a chunk: covers the heading and the content, i.e. exactly
+ * what `buildChunkEmbeddingText` feeds the model, so two chunks with the
+ * same hash have the same vector.
+ */
+export function chunkContentHash(heading: string | null, content: string): string {
+  return sha256(`${heading ?? ''} ${content}`);
+}
+
+/**
+ * Split `text` into two non-empty halves at the most natural boundary near
+ * its middle: a paragraph break, then a line break, then the end of a
+ * sentence, then a space, and as a last resort a plain cut at the middle
+ * (never between the halves of a UTF-16 surrogate pair). Boundaries are only
+ * taken from the middle half of the text, so both halves shrink
+ * substantially. Returns null for text too short to split.
+ */
+export function splitInTwo(text: string): [string, string] | null {
+  if (text.length < 2) return null;
+  const mid = Math.floor(text.length / 2);
+  const lo = Math.floor(text.length / 4);
+  const hi = Math.ceil((text.length * 3) / 4);
+  const boundaries: RegExp[] = [/\n[ \t]*\n/g, /\n/g, /[.!?。！？](?=\s)/g, /\s/g];
+  for (const re of boundaries) {
+    let best = -1;
+    for (const m of text.matchAll(re)) {
+      const at = m.index! + m[0].length; // split AFTER the boundary
+      if (at <= lo || at >= hi) continue;
+      if (best === -1 || Math.abs(at - mid) < Math.abs(best - mid)) best = at;
+    }
+    if (best !== -1) {
+      const a = text.slice(0, best).trimEnd();
+      const b = text.slice(best).trimStart();
+      if (a && b) return [a, b];
+    }
+  }
+  let cut = mid;
+  if (isHighSurrogate(text.charCodeAt(cut - 1))) cut--;
+  if (cut <= 0) cut = mid + 1;
+  const a = text.slice(0, cut).trimEnd();
+  const b = text.slice(cut).trimStart();
+  // A half that's empty (a lone surrogate pair, or only whitespace) isn't a
+  // split — it would become an empty chunk.
+  return a && b ? [a, b] : null;
+}
+
+/**
+ * Split `content` until every piece satisfies `fits`, halving at natural
+ * boundaries (see `splitInTwo`). Pieces keep their order and together hold
+ * all of the text (bar whitespace at the cut points). `maxDepth` bounds the
+ * recursion; a piece still too big at the limit is returned as is, so the
+ * caller decides what to do with it.
+ */
+export function splitToFit(content: string, fits: (text: string) => boolean, maxDepth = 12): string[] {
+  if (maxDepth <= 0 || fits(content)) return [content];
+  const halves = splitInTwo(content);
+  if (!halves) return [content];
+  return halves.flatMap((h) => splitToFit(h, fits, maxDepth - 1));
+}
+
+/**
+ * Make every chunk fit the model: chunks that `fits` rejects are split into
+ * pieces that fit (same heading and line range), everything else is left
+ * exactly as it was. Chunk indices are renumbered and hashes recomputed for
+ * the pieces; unchanged chunks keep their hash, so their stored vectors are
+ * reused.
+ */
+export function fitChunks(
+  chunks: readonly Chunk[],
+  fits: (chunk: Chunk) => boolean,
+  /**
+   * Which chunks to split at all (default: those `fits` rejects). Lets the
+   * caller split only chunks that are really over the model's limit — so a
+   * chunk the model already read in full keeps its stored vector — while
+   * the pieces aim for the stricter `fits` target.
+   */
+  needsSplit: (chunk: Chunk) => boolean = (c) => !fits(c),
+): Chunk[] {
+  const out: Chunk[] = [];
+  for (const chunk of chunks) {
+    if (!needsSplit(chunk)) {
+      out.push(chunk);
+      continue;
+    }
+    for (const piece of splitToFit(chunk.content, (text) => fits({ ...chunk, content: text }))) {
+      out.push({ ...chunk, content: piece, contentHash: chunkContentHash(chunk.heading, piece) });
+    }
+  }
+  return out.map((c, i) => ({ ...c, chunkIndex: i }));
 }
 
 /**

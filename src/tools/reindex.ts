@@ -37,5 +37,6 @@ export function registerReindexTool(server: McpServer, ctx: ServerContext): void
       const stubsPruned = pruneAllOrphanStubs(ctx.db);
       return { ...stats, stubsPruned };
     },
+    { annotations: { title: 'Reindex vault', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
   );
 }

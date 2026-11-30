@@ -59,7 +59,7 @@ When the plugin is absent or unreachable, the plugin-dependent tools return an e
 ## Dataview
 
 > [!IMPORTANT]
-> **Dataview is a separate third-party community plugin, not built by us and not shipped with Obsidian.** You install it from Obsidian → Settings → Community plugins → Browse → search "Dataview" (by blacksmithgu) → Install → Enable, then reload Obsidian once so its API registers on `app.plugins.plugins.dataview.api`. `dataview_query` returns 424 with a clear `not_installed` / `not_enabled` / `api_not_ready` message until that's done. Full DQL syntax reference: [blacksmithgu.github.io/obsidian-dataview](https://blacksmithgu.github.io/obsidian-dataview/). Step-by-step walkthrough in [Installing Dataview](#installing-dataview) below.
+> **Dataview is a separate third-party community plugin, not built by us and not shipped with Obsidian.** You install it from Obsidian → Settings → Community plugins → Browse → search "Dataview" (by blacksmithgu) → Install → Enable, then reload Obsidian once so its API registers on `app.plugins.plugins.dataview.api`. `dataview_query` returns 424 with a clear `dataview_not_installed` / `dataview_not_enabled` / `dataview_api_not_ready` message until that's done. Full DQL syntax reference: [blacksmithgu.github.io/obsidian-dataview](https://blacksmithgu.github.io/obsidian-dataview/). Step-by-step walkthrough in [Installing Dataview](#installing-dataview) below.
 
 ### What "the Dataview community plugin" actually is
 
@@ -85,7 +85,7 @@ MCP client → obsidian-brain (stdio JSON-RPC)
           ← normalized result
 ```
 
-The companion plugin resolves Dataview via `app.plugins.plugins.dataview?.api`. That's literally what Dataview's own `getAPI(app)` sanctioned wrapper does internally ([src/index.ts L49-52](https://github.com/blacksmithgu/obsidian-dataview/blob/master/src/index.ts)):
+The companion plugin resolves Dataview via `app.plugins.plugins.dataview?.api`. That's literally what Dataview's own `getAPI(app)` sanctioned wrapper does internally ([`src/index.ts`](https://github.com/blacksmithgu/obsidian-dataview/blob/master/src/index.ts)):
 
 ```ts
 export const getAPI = (app?: App): DataviewApi | undefined => {
@@ -152,6 +152,9 @@ Dataview's `api.query()` does **not** support cancellation. `timeoutMs` bounds h
 ### Errors
 
 - `424 dataview_not_installed` → Dataview community plugin isn't in the vault. Install it from Settings → Community plugins.
+- `424 dataview_not_enabled` → Dataview is installed but switched off. Toggle it on under Settings → Community plugins.
+- `424 dataview_api_not_ready` → Dataview is enabled but hasn't registered its API yet. Reload Obsidian and retry.
+- `400 bad_request` → `query` is missing or empty.
 - `400 dql_error` → Dataview rejected the query (syntax, unknown field, etc.). The message is surfaced verbatim.
 - Capability error *before* HTTP call → plugin is an older release that doesn't expose `dataview` via the `/discovery` handshake. Upgrade to a current release matching your server's major.minor.
 
