@@ -81,7 +81,7 @@
     "@huggingface/transformers": "^4.3.2",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^12.11.1",
-    "chokidar": "^5.0.0",
+    "chokidar": "^6.0.0",
     "commander": "^15.1.0",
     "diff": "^9.0.0",
     "graphology": "^0.26.0",
