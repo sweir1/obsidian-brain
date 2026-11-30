@@ -37,6 +37,7 @@ Failure modes:
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -126,6 +127,21 @@ def _normalize_prompt_template(prompt: str) -> str | None:
 _HF_PROMPTS_CACHE: dict[str, dict[str, object] | None] = {}
 
 
+def _describe_fetch_error(err: BaseException) -> str:
+    """A one-line, plain-English reason a Hugging Face fetch failed."""
+    if isinstance(err, json.JSONDecodeError):
+        return f"config_sentence_transformers.json isn't valid JSON ({err.msg} at line {err.lineno})"
+    if isinstance(err, UnicodeDecodeError):
+        return "the response isn't UTF-8 text"
+    if isinstance(err, TimeoutError):
+        return "the request timed out"
+    if isinstance(err, urllib.error.URLError):
+        return f"network error ({err.reason})"
+    if isinstance(err, http.client.IncompleteRead):
+        return "the connection closed before the whole response arrived"
+    return f"{type(err).__name__}: {err}"
+
+
 def _fetch_hf_default_prompts(
     model_id: str, timeout_s: float = 8.0
 ) -> tuple[str | None, str | None]:
@@ -166,17 +182,33 @@ def _fetch_hf_default_prompts(
     req = urllib.request.Request(
         url, headers={"User-Agent": "obsidian-brain-build-seed/1.0"}
     )
+    # Any failure here just means "no prompts from Hugging Face for this
+    # model" — the model keeps everything MTEB gave us. Nothing raised from
+    # this fetch may drop the model from the seed or stop the build.
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             text = resp.read().decode("utf-8")
         data = json.loads(text)
     except urllib.error.HTTPError as err:
-        if err.code != 404:
-            log(f"hf-fallback: HTTP {err.code} for {model_id}")
+        if err.code in (401, 403):
+            # Hugging Face answers 401 for gated and private repos — and for
+            # ones that don't exist, so as not to reveal which private repos do.
+            log(f"hf-fallback: skipping {model_id}: gated, private or not found on Hugging Face (HTTP {err.code})")
+        elif err.code != 404:
+            log(f"hf-fallback: skipping {model_id}: Hugging Face returned HTTP {err.code}")
         _HF_PROMPTS_CACHE[model_id] = None
         return (None, None)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as err:
-        log(f"hf-fallback: {type(err).__name__} for {model_id}: {err}")
+    except (OSError, http.client.HTTPException, ValueError) as err:
+        # OSError: network failures (URLError, timeouts, resets).
+        # HTTPException: a response cut off mid-body (IncompleteRead) or
+        #   malformed (BadStatusLine, LineTooLong) — not OSErrors.
+        # ValueError: a body that isn't UTF-8 or isn't JSON.
+        log(f"hf-fallback: skipping {model_id}: {_describe_fetch_error(err)}")
+        _HF_PROMPTS_CACHE[model_id] = None
+        return (None, None)
+
+    if not isinstance(data, dict):
+        log(f"hf-fallback: skipping {model_id}: config_sentence_transformers.json isn't a JSON object")
         _HF_PROMPTS_CACHE[model_id] = None
         return (None, None)
 

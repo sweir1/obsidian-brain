@@ -221,7 +221,7 @@ The override file is JSON and safe to share via dotfiles — the schema is stabl
 
 ### `models fetch-seed [--url <url>] [--check] [--timeout <ms>]`
 
-Download the latest `data/seed-models.json` from the obsidian-brain `main` branch on GitHub and write it to `~/.config/obsidian-brain/seed-models.json`. The seed-loader checks the user-fetched path **before** the bundled npm-tarball copy, so users get upstream MTEB fixes without waiting for an npm release.
+Download the latest `data/seed-models.json` from the obsidian-brain `main` branch on GitHub and write it to `~/.config/obsidian-brain/seed-models.json`. The seed-loader uses the fetched copy instead of the bundled npm-tarball copy **whenever it's newer** (each seed records when it was generated), so users get upstream MTEB fixes without waiting for an npm release — and a fetched copy can never roll the model data back. A download older than the bundled seed isn't installed; `--check` reports `olderThanBundled` along with both generation dates.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -246,7 +246,7 @@ After fetching, run `models refresh-cache` then restart the server to apply to e
 
 ### `models refresh-cache [--model <id>]`
 
-Invalidate the metadata cache so the next server boot re-resolves from the seed → HF chain. Cheap for seeded models (~0 HF calls — the 349-entry seed repopulates the cache instantly); 1 HF call per non-seeded BYOM id.
+Invalidate the metadata cache so the next server boot re-resolves from the seed → HF chain. Cheap for seeded models (~0 HF calls — the bundled seed repopulates the cache instantly); 1 HF call per non-seeded BYOM id.
 
 The prefix-strategy hash auto-detects any prefix change and triggers a re-embed in bootstrap, so it's safe to run any time you suspect cached metadata is stale. Restart the server after running this.
 
@@ -271,8 +271,8 @@ Every embedding-model query flows through this chain (Layer 3 in the architectur
 0. **User overrides** — `~/.config/obsidian-brain/model-overrides.json` (managed via `models override`). Topmost layer; any field set here replaces whatever the lower layers resolved. Survives `npm update`.
 1. **Cache** — per-vault SQLite (`embedder_capability` table). Lives forever; only `models refresh-cache` invalidates.
 2. **Seed** — `data/seed-models.json`, with two possible sources:
-    - `~/.config/obsidian-brain/seed-models.json` if present (fetched via `models fetch-seed` — pulls from the `main` branch on GitHub). Survives `npm update`.
-    - Bundled npm-tarball copy as fallback (regenerated at every release via `scripts/build-seed.py` from MTEB's Python registry; ~349 entries).
+    - `~/.config/obsidian-brain/seed-models.json` if present and newer than the bundled copy (fetched via `models fetch-seed` — pulls from the `main` branch on GitHub). Survives `npm update`; once an update bundles a newer seed, the bundled one wins.
+    - Bundled npm-tarball copy as fallback (regenerated at every release via `scripts/build-seed.py` from MTEB's Python registry; several hundred entries).
 3. **HF live fetch** — `getEmbeddingMetadata` in `src/embeddings/hf-metadata.ts`. Five HF config endpoints in parallel, plus optional Tier 2 (upstream `base_model`) and Tier 3 (README fingerprinting) for prompt resolution.
 4. **Embedder probe** — when HF is unreachable but the embedder is loaded, use `embedder.dimensions()` from the loaded ONNX. Assumes 512 max-tokens, symmetric, no prompts.
 5. **Safe defaults** — last resort. 512 max-tokens, no prompts. Boot continues; warning to stderr.
@@ -286,4 +286,4 @@ Two files live in `~/.config/obsidian-brain/` (or `$XDG_CONFIG_HOME/obsidian-bra
 | File | Managed by | Resolution priority | Purpose |
 |---|---|---|---|
 | `model-overrides.json` | `models override` | Highest (Layer 0) | Per-user fixes for upstream errors. Hand-shareable via dotfiles |
-| `seed-models.json` | `models fetch-seed` | Above the bundled copy | User-fetched fresher seed without waiting for an npm release |
+| `seed-models.json` | `models fetch-seed` | Above the bundled copy, while it's the newer of the two | User-fetched fresher seed without waiting for an npm release |

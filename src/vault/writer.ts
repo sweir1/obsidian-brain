@@ -92,7 +92,12 @@ export class VaultWriter {
     });
   }
 
-  private indexFile(relPath: string): void {
+  /**
+   * Upsert the index row for `relPath` from the file on disk (title,
+   * content, frontmatter — no embeddings; the next index pass adds those).
+   * Makes a just-written note findable by name immediately.
+   */
+  indexFile(relPath: string): void {
     // A note written into an excluded folder stays on disk but out of the
     // index, exactly as a full reindex would leave it.
     if (getVaultIgnore(this.vaultPath).isUserExcluded(relPath, false)) return;

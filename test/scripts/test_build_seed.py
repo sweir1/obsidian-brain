@@ -27,6 +27,8 @@ import importlib.util
 import json
 import math
 import sys
+import contextlib
+import io
 import unittest
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,38 @@ assert _spec is not None and _spec.loader is not None, f"could not load {_SCRIPT
 build_seed = importlib.util.module_from_spec(_spec)
 sys.modules["build_seed"] = build_seed
 _spec.loader.exec_module(build_seed)
+
+
+class QuietTestCase(unittest.TestCase):
+    """Every test runs with build-seed's stderr log captured.
+
+    A test that expects a warning asserts it with `assertLogged(...)`. Any
+    log line no assertion accounts for fails the test — so warnings never
+    leak into the test output (where they read like real failures), and a
+    code path that starts warning unexpectedly is caught.
+    """
+
+    def run(self, result=None):
+        self._log = io.StringIO()
+        self._expected_log: list[str] = []
+        self.addCleanup(self._fail_on_unexpected_log)
+        with contextlib.redirect_stderr(self._log):
+            return super().run(result)
+
+    def assertLogged(self, text: str) -> None:
+        self.assertIn(text, self._log.getvalue())
+        self._expected_log.append(text)
+
+    def assertNotLogged(self, text: str) -> None:
+        self.assertNotIn(text, self._log.getvalue())
+
+    def _fail_on_unexpected_log(self) -> None:
+        unexpected = [
+            line for line in self._log.getvalue().splitlines()
+            if line.strip() and not any(e in line for e in self._expected_log)
+        ]
+        if unexpected:
+            self.fail("unexpected build-seed log output:\n  " + "\n  ".join(unexpected))
 
 
 class FakeMeta:
@@ -72,7 +106,7 @@ class FakeMeta:
 # is_dense_text_open_weights — keep/skip filter
 # ---------------------------------------------------------------------------
 
-class FilterTests(unittest.TestCase):
+class FilterTests(QuietTestCase):
     def test_keeps_a_typical_dense_text_open_weights_model(self) -> None:
         keep, reason = build_seed.is_dense_text_open_weights(FakeMeta())
         self.assertTrue(keep)
@@ -127,7 +161,7 @@ class FilterTests(unittest.TestCase):
 # extract_entry — pull the load-bearing fields out
 # ---------------------------------------------------------------------------
 
-class ExtractTests(unittest.TestCase):
+class ExtractTests(QuietTestCase):
     def test_asymmetric_bge_style_dict_with_query_and_empty_doc(self) -> None:
         meta = FakeMeta(
             name="BAAI/bge-small-en-v1.5",
@@ -229,7 +263,7 @@ class ExtractTests(unittest.TestCase):
 # ALIASES table — Xenova / Ollama-tag aliases
 # ---------------------------------------------------------------------------
 
-class AliasTableTests(unittest.TestCase):
+class AliasTableTests(QuietTestCase):
     """Verify the hand-curated alias table has the right shape and covers
     every canonical preset id obsidian-brain ships."""
 
@@ -264,7 +298,7 @@ class AliasTableTests(unittest.TestCase):
         )
 
 
-class NormalizePromptTemplateTests(unittest.TestCase):
+class NormalizePromptTemplateTests(QuietTestCase):
     """`_normalize_prompt_template` decides which MTEB / HF prompt strings
     are shippable in the seed.
 
@@ -321,6 +355,8 @@ class NormalizePromptTemplateTests(unittest.TestCase):
         self.assertIsNone(
             build_seed._normalize_prompt_template("Instruction: {instruction}"),
         )
+        self.assertLogged("non-{text} placeholder in prompt 'Task: {task}")
+        self.assertLogged("non-{text} placeholder in prompt 'Instruction: {instruction}'")
 
     def test_mixed_text_and_non_text_placeholder_returns_none(self) -> None:
         # Even one tainting placeholder kills the whole prompt — we can't
@@ -328,6 +364,8 @@ class NormalizePromptTemplateTests(unittest.TestCase):
         self.assertIsNone(
             build_seed._normalize_prompt_template("Task: {task}\nQuery: {text}"),
         )
+        self.assertLogged("non-{text} placeholder in prompt 'Task: {task}")
+        self.assertLogged("(vars: ['task', 'text'])")
 
     def test_extracted_entries_only_contain_text_placeholder(self) -> None:
         # Walk the committed seed: any `{...}` placeholder MUST be `{text}`.
@@ -364,7 +402,7 @@ class NormalizePromptTemplateTests(unittest.TestCase):
 # _fetch_hf_default_prompts — HF config_sentence_transformers.json fallback
 # ---------------------------------------------------------------------------
 
-class FetchHfDefaultPromptsTests(unittest.TestCase):
+class FetchHfDefaultPromptsTests(QuietTestCase):
     """Mock `urllib.request.urlopen` to verify the HF fallback path without
     making any network calls. Targets the build-time recovery for MTEB
     instruction-aware models whose `model_prompts` is None (Qwen3, e5-mistral,
@@ -375,7 +413,7 @@ class FetchHfDefaultPromptsTests(unittest.TestCase):
         # don't bleed across runs.
         build_seed._HF_PROMPTS_CACHE.clear()
 
-    def _patch_urlopen(self, body: dict | str | Exception):
+    def _patch_urlopen(self, body: dict | list | str | bytes | Exception):
         """Returns a context manager that monkey-patches urllib.request.urlopen
         for the duration of the test. `body` is JSON-serialized when dict,
         sent verbatim when str, raised when an exception."""
@@ -402,6 +440,8 @@ class FetchHfDefaultPromptsTests(unittest.TestCase):
             def fake_urlopen(_req, timeout=None):
                 if isinstance(body, Exception):
                     raise body
+                if isinstance(body, bytes):
+                    return FakeResponse(body)
                 payload = body if isinstance(body, str) else json.dumps(body)
                 return FakeResponse(payload.encode("utf-8"))
 
@@ -469,6 +509,47 @@ class FetchHfDefaultPromptsTests(unittest.TestCase):
             q, d = build_seed._fetch_hf_default_prompts("owner/garbage")
         self.assertIsNone(q)
         self.assertIsNone(d)
+        self.assertLogged("skipping owner/garbage: config_sentence_transformers.json isn't valid JSON")
+        self.assertNotLogged("JSONDecodeError")
+
+    def test_returns_none_none_when_json_is_not_an_object(self) -> None:
+        # Valid JSON of the wrong shape used to crash on `data.get(...)`,
+        # which dropped the whole model from the seed.
+        for body in ([], "\"just a string\"", 42, None):
+            build_seed._HF_PROMPTS_CACHE.pop("owner/odd-shape", None)
+            raw = json.dumps(body)
+            with self._patch_urlopen(raw):
+                q, d = build_seed._fetch_hf_default_prompts("owner/odd-shape")
+            self.assertEqual((q, d), (None, None), raw)
+        self.assertEqual(self._log.getvalue().count("isn't a JSON object"), 4)
+        self.assertLogged("skipping owner/odd-shape: config_sentence_transformers.json isn't a JSON object")
+
+    def test_returns_none_none_on_non_utf8_body(self) -> None:
+        with self._patch_urlopen(b"\xff\xfe\x00garbage"):
+            q, d = build_seed._fetch_hf_default_prompts("owner/binary")
+        self.assertEqual((q, d), (None, None))
+        self.assertLogged("skipping owner/binary: the response isn't UTF-8 text")
+
+    def test_returns_none_none_on_any_network_failure(self) -> None:
+        import http.client
+        import urllib.error
+        cases = [
+            (urllib.error.URLError("Name or service not known"), "network error"),
+            (TimeoutError("timed out"), "timed out"),
+            (ConnectionResetError("Connection reset by peer"), "ConnectionResetError"),
+            (urllib.error.HTTPError("u", 503, "Service Unavailable", None, None), "HTTP 503"),  # type: ignore[arg-type]
+            (urllib.error.HTTPError("u", 401, "Unauthorized", None, None), "gated, private or not found on Hugging Face (HTTP 401)"),  # type: ignore[arg-type]
+            (http.client.IncompleteRead(b"{\"prom"), "closed before the whole response arrived"),
+            (http.client.BadStatusLine("garbage"), "BadStatusLine"),
+            (http.client.RemoteDisconnected("Remote end closed connection"), "RemoteDisconnected"),
+        ]
+        for i, (err, expected) in enumerate(cases):
+            model = f"owner/net-{i}"
+            with self._patch_urlopen(err):
+                q, d = build_seed._fetch_hf_default_prompts(model)
+            self.assertEqual((q, d), (None, None), expected)
+            self.assertLogged(f"skipping {model}: ")
+            self.assertLogged(expected)
 
     def test_caches_result_so_second_call_is_free(self) -> None:
         # First call hits urlopen; second call must NOT — verify by
@@ -510,7 +591,7 @@ class FetchHfDefaultPromptsTests(unittest.TestCase):
 # extract_entry HF fallback — instruction-aware models with no MTEB prompts
 # ---------------------------------------------------------------------------
 
-class ExtractEntryHfFallbackTests(unittest.TestCase):
+class ExtractEntryHfFallbackTests(QuietTestCase):
     """Verify the HF fallback fires only for instruction-aware models with
     no MTEB-side prompts, and that its results flow through the same
     `_normalize_prompt_template` filter as MTEB-side prompts."""
@@ -608,6 +689,7 @@ class ExtractEntryHfFallbackTests(unittest.TestCase):
         with self._patch_hf(("Task: {task}\nQuery: ", "")):
             entry, _ = build_seed.extract_entry(meta)
         self.assertIsNone(entry["queryPrefix"])
+        self.assertLogged("non-{text} placeholder in prompt 'Task: {task}")
 
     def test_hf_returning_none_leaves_prefixes_null(self) -> None:
         meta = FakeMeta(
@@ -622,7 +704,7 @@ class ExtractEntryHfFallbackTests(unittest.TestCase):
         self.assertIsNone(entry["documentPrefix"])
 
 
-class ChangelogConsistencyTests(unittest.TestCase):
+class ChangelogConsistencyTests(QuietTestCase):
     """Doc-drift invariants: numerical claims in the topmost CHANGELOG entry
     must match the actual committed artefacts. Catches the most common drift
     (someone updates the seed but forgets to update the bullet referencing

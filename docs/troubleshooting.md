@@ -386,7 +386,7 @@ Output looks like:
 
 After the next boot the resolver re-runs the seed → HF chain. If `dim` or the prefix changed, the existing prefix-strategy reindex trigger fires automatically; otherwise the change is invisible (metadata correction with no behaviour delta).
 
-`refresh-cache` is cheap: ~0 HF calls for any model in the bundled seed (the 348-entry seed re-populates the cache instantly on next boot) and exactly 1 HF call per non-seeded BYOM id. Safe to run any time you suspect cached metadata is stale. Only edge case: if you run it OFFLINE on a non-seeded BYOM id, fallback safe defaults (512 max-tokens, no prefixes) get cached — fix by running again online, or by setting an explicit `models override`.
+`refresh-cache` is cheap: ~0 HF calls for any model in the bundled seed (the bundled seed re-populates the cache instantly on next boot) and exactly 1 HF call per non-seeded BYOM id. Safe to run any time you suspect cached metadata is stale. Only edge case: if you run it OFFLINE on a non-seeded BYOM id, fallback safe defaults (512 max-tokens, no prefixes) get cached — fix by running again online, or by setting an explicit `models override`.
 
 ---
 
@@ -398,7 +398,8 @@ After the next boot the resolver re-runs the seed → HF chain. If `dim` or the 
 
 ```bash
 # Option 1: pull the latest seed from upstream main (if the fix already
-# landed in the repo but isn't on npm yet).
+# landed in the repo but isn't on npm yet). It's only installed if it's
+# newer than the seed bundled with your version.
 npx obsidian-brain models fetch-seed
 
 # Option 2: hand-fix the prefix locally without waiting for any release.
@@ -692,7 +693,7 @@ Preview TTL is 5 minutes. If you wait longer than that between dry-run and apply
 
 On Windows, a new note or folder also can't use a name Windows reserves — `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, with or without an extension — or end in a dot or space, or contain `< > : " | ? *`. Pick another name; existing notes with such names can still be read and edited.
 
-**About symlinks.** A symlink you create inside the vault can point anywhere, including outside the vault, and obsidian-brain follows it just as Obsidian does: notes there are indexed and searchable, and tools can edit them. No tool can create a symlink, so only you can add one. A symlink loop or two links to the same folder are handled — each note is indexed once.
+**About symlinks.** A symlink you create inside the vault can point outside it, and obsidian-brain follows it just as Obsidian does: notes there are indexed and searchable, and tools can edit them. A symlink that points somewhere *inside* the vault (or back to a parent folder) isn't followed — those notes are indexed once, at their real path — so loops and duplicates can't happen. No tool can create a symlink, so only you can add one.
 
 ---
 

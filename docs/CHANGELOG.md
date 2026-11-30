@@ -7,6 +7,44 @@ description: User-facing release notes. For full commit detail, see GitHub Relea
 
 User-facing release notes. For full commit-level detail see [GitHub Releases](https://github.com/sweir1/obsidian-brain/releases).
 
+## v1.8.4 — 2026-11-30 — moved notes never drop out of the index, the model list can't be rolled back, and the seed build handles every Hugging Face failure
+
+A patch release: a fix for notes briefly disappearing from the index after `move_note`, and fixes to the bundled model list (`data/seed-models.json`) — the per-model token limits and query/document prefixes obsidian-brain uses for embedding models. Nothing to configure; no reindex.
+
+### When you upgrade
+
+- A symlink to a folder or note that's already inside your vault is no longer followed; those notes stay indexed at their real path. Symlinks to folders outside the vault work as in 1.8.3.
+- If you've run `obsidian-brain models fetch-seed` before, the server now uses whichever list is newer — the fetched one or the one bundled with this version. An older fetched list is ignored (and logged), never used to roll data back.
+
+### Fixed
+
+- **A moved note could briefly vanish from the index.** `move_note` renamed the file, rewrote links across the vault, and only then renamed the note's index entry. A background index pass running in that gap saw the old file gone and removed the entry, so right after the move the note wasn't found under either name (a follow-up `read_note` or `delete_note` failed) and lost its stored vectors until the next pass. 1.8.3 widened the gap, since link rewriting now reads every note. Now:
+  - the index entry is renamed the instant the file is, before anything else;
+  - if a pass already removed it, the entry is rebuilt from the file straight away, so the note is always findable when `move_note` returns;
+  - an index pass no longer removes a note just because it wasn't in the file list taken when the pass started — only if the file is really gone or now excluded.
+- **Symlinks that point back into the vault no longer index notes twice.** Since 1.8.3 indexes symlinked folders, a symlink to a folder *inside* the vault (or to a parent folder — a loop) made notes show up under a second, sometimes endlessly repeated path (`Loop/Loop/…/Note.md`), mainly through the live watcher, which also logged `ELOOP` errors. Now only symlinks that lead *outside* the vault are followed — anything inside is already indexed at its real path. Rows indexed under such second names are removed on the next pass.
+- **`models fetch-seed` could replace the model list with an older one.** A fetched list always took priority over the bundled one. But each release regenerates the bundled list, while the copy `fetch-seed` downloads from GitHub was last regenerated in April: running it on 1.8.3 would have swapped the 469-entry seed for a 349-entry one, losing 121 models and some corrected token limits. Now:
+  - the server uses the newer of the two lists, by the date each one was generated;
+  - `fetch-seed` won't install a list older than the bundled one, and says so; `--check` reports `olderThanBundled` with both dates.
+- **The model list in the repository is current again:** the 469-entry seed the 1.8.3 release generated, so `fetch-seed` and anyone building from source get the same data npm users have.
+- **The seed build no longer drops models when a Hugging Face lookup goes wrong.** For instruction-aware models, the build fetches each model's prompt file from Hugging Face. A response that was valid JSON but not an object, wasn't UTF-8 text, or was cut off mid-way (or a dropped connection) crashed that model's extraction, so the model silently disappeared from the list. Every such failure now just leaves that model without prompts, with a plain-English log line (`skipping <model>: config_sentence_transformers.json isn't valid JSON …`, `… gated, private or not found on Hugging Face (HTTP 401)`) instead of a raw exception name.
+
+### Release pipeline
+
+- If regenerating the model list fails during a release, the release still ships (with the list already in the repo), but now says so: a **"Model seed not regenerated"** warning appears on the run and in its job summary instead of passing silently.
+
+### Docs
+
+- Corrected the seed descriptions: the build makes a few Hugging Face lookups (not "zero"), takes well under a minute (not ~5 s), and the list holds several hundred models rather than a fixed count that went stale.
+- `fetch-seed`, the model-metadata chain and the "wrong prefix upstream" troubleshooting entry now say a fetched list is used only while it's newer.
+- RELEASING.md explains the new release warning.
+
+### Tests
+
+- 41/41 Python tests. Every Python test now runs with the seed build's log captured: a test that expects a warning must assert it, and **any warning a test doesn't expect fails the test** — so warnings no longer leak into test output looking like crashes, and a code path that starts warning unexpectedly is caught.
+- New tests for each Hugging Face failure (invalid JSON, non-object JSON, non-UTF-8 body, cut-off response, dropped connection, timeouts, 401/503), for choosing between fetched and bundled lists, and for `fetch-seed` refusing an older list. Checked against the 1.8.3 code: the failure tests fail there.
+- New tests for `move_note` during a background index pass, for a pass that doesn't see a note created after it started, and for symlinks back into the vault; they fail on the 1.8.3 code. The end-to-end smoke test, which hit this race about one run in eight, passed 10 runs in a row, and a targeted reproduction 40 in a row.
+
 ## v1.8.3 — 2026-11-29 — write tools stay inside the vault, notes keep their formatting, faster indexing
 
 A patch release: one security fix, fixes for two ways a tool could damage a note and for notes left unsearchable after an embedding server outage, links that survive a `move_note`, better language detection, and faster indexing and graph tools. Nothing to configure, and no full reindex on upgrade.

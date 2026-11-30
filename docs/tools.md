@@ -249,6 +249,8 @@ Notes in folders excluded from the index are updated too, since their links stil
 
 The destination must stay inside the vault (no `..`, drive letters, or hidden folders like `.obsidian`), and an existing file there is never overwritten. If the note's `title:` property matched its old file name, only that line is updated.
 
+The note's index entry moves with the file in the same instant, keeping its links and stored vectors, so it's findable under the new name as soon as `move_note` returns — even if a background index pass is running.
+
 <!-- GENERATED:tool:move_note -->
 | Arg | Type | Description |
 |---|---|---|

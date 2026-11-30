@@ -227,8 +227,18 @@ jobs:
         # Use the venv's python directly — pre-installed dependencies, no
         # `pip install` step in the common path. On cache hit this is the
         # only step that runs in the MTEB section.
+        id: build-seed
         run: ~/.venv-mteb/bin/python scripts/build-seed.py
         continue-on-error: true
+      - name: Warn if the model seed wasn't regenerated
+        # continue-on-error keeps a flaky MTEB install from blocking a
+        # release (the committed seed still ships), but the failure must
+        # not be silent: flag it on the run and in the job summary.
+        if: steps.build-seed.outcome == 'failure'
+        run: |
+          echo "::warning title=Model seed not regenerated::scripts/build-seed.py failed, so this release ships the committed data/seed-models.json unchanged. See the 'Regenerate model seed JSON' step log."
+          echo "### ⚠ Model seed not regenerated" >> "$GITHUB_STEP_SUMMARY"
+          echo "scripts/build-seed.py failed; the committed data/seed-models.json shipped unchanged." >> "$GITHUB_STEP_SUMMARY"
       - name: Validate seed JSON parses
         run: node -e "JSON.parse(require('fs').readFileSync('data/seed-models.json','utf8'))"
 

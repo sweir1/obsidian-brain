@@ -2,6 +2,7 @@ import type { Command } from 'commander';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { getUserSeedPath } from '../../embeddings/user-config.js';
+import { generatedAtOf, readBundledSeed } from '../../embeddings/seed-loader.js';
 import { printJson } from './output.js';
 
 export const DEFAULT_SEED_URL =
@@ -13,9 +14,10 @@ export function registerFetchSeedCommand(parent: Command): void {
   //
   // Download the latest `data/seed-models.json` from the obsidian-brain main
   // branch on GitHub and write it to ~/.config/obsidian-brain/seed-models.json.
-  // The seed-loader checks the user-fetched path BEFORE the bundled npm
-  // tarball copy, so users get upstream MTEB fixes without waiting for an
-  // npm release.
+  // The seed-loader uses it instead of the bundled npm tarball copy whenever
+  // it's newer, so users get upstream MTEB fixes without waiting for an npm
+  // release. A download older than the bundled copy isn't installed — it
+  // would replace newer model data.
   //
   // The fetched seed must validate against the current schema (v2). On
   // mismatch we refuse to overwrite and print a clear error — schema bumps
@@ -27,8 +29,9 @@ export function registerFetchSeedCommand(parent: Command): void {
       'Download the latest data/seed-models.json from the obsidian-brain main ' +
       'branch on GitHub. Bypasses waiting for an npm release when MTEB ships ' +
       'an upstream fix. Writes to ~/.config/obsidian-brain/seed-models.json; ' +
-      'the seed-loader picks it up automatically over the bundled package ' +
-      'copy. Pass --check to validate the download without writing.',
+      'the seed-loader uses it instead of the bundled package copy whenever ' +
+      'it is newer (an older download is not installed). Pass --check to ' +
+      'validate the download without writing.',
     )
     .option('--url <url>', 'Override the source URL (e.g. for a fork)', DEFAULT_SEED_URL)
     .option('--check', 'Download + validate; do not write to disk', false)
@@ -89,15 +92,41 @@ export function registerFetchSeedCommand(parent: Command): void {
         process.exit(1);
       }
 
+      // Never install a seed older than the one this version ships with.
+      const fetchedAt = generatedAtOf(file);
+      const bundledAt = generatedAtOf(readBundledSeed());
+      const olderThanBundled = bundledAt > 0 && fetchedAt < bundledAt;
+      const iso = (ms: number) => (ms > 0 ? new Date(ms).toISOString() : 'unknown');
+
       const target = getUserSeedPath();
       if (opts.check) {
         printJson({
           url: opts.url,
           schemaVersion: file.$schemaVersion,
           entries: entryCount,
+          generatedAt: iso(fetchedAt),
+          bundledGeneratedAt: iso(bundledAt),
+          olderThanBundled,
           targetPath: target,
           wrote: false,
           note: 'validation-only mode (--check); no file written',
+        });
+        return;
+      }
+
+      if (olderThanBundled) {
+        process.stderr.write(
+          `obsidian-brain: fetch-seed: the downloaded seed (generated ${iso(fetchedAt)}) is older than ` +
+          `the one bundled with this version (generated ${iso(bundledAt)}), so it wasn't installed — ` +
+          `the bundled seed is already newer.\n`,
+        );
+        printJson({
+          url: opts.url,
+          entries: entryCount,
+          generatedAt: iso(fetchedAt),
+          bundledGeneratedAt: iso(bundledAt),
+          olderThanBundled: true,
+          wrote: false,
         });
         return;
       }
@@ -114,6 +143,7 @@ export function registerFetchSeedCommand(parent: Command): void {
         schemaVersion: file.$schemaVersion,
         entries: entryCount,
         wrote: target,
+        generatedAt: iso(fetchedAt),
         nextBoot:
           'seed-loader will pick up the user-fetched seed on next server boot. ' +
           'Run `models refresh-cache` then restart the server to apply immediately ' +

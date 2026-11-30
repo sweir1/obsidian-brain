@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { EXCLUDED_DIRS, getVaultIgnore, type VaultIgnore } from '../vault/ignore.js';
+import { isAliasPath } from '../vault/walk.js';
 
 /**
  * Path helpers for the live watcher (src/pipeline/watcher.ts).
@@ -74,6 +75,11 @@ export function toVaultRelativeId(
  *     with stats before watching an entry, so deferring the filter to that
  *     call is safe.
  *
+ *   - a folder reached through a symlink that leads back into the vault is
+ *     skipped (its notes are watched at their real path), so a symlink loop
+ *     can't make chokidar descend forever or report a note twice. Real
+ *     filesystem paths only (not the `path.win32` test mode).
+ *
  * Paths are matched relative to the vault, so a vault that itself lives
  * under a dot-folder (e.g. `~/.vaults/notes`) is still watched.
  */
@@ -97,6 +103,7 @@ export function isIgnoredWatchPath(
       return true;
     }
   }
+  if (stats?.isDirectory() && pathApi === path && isAliasPath(vaultPath, id)) return true;
   if (!stats || stats.isDirectory()) return false;
   const name = segments[segments.length - 1]!;
   return /\.[A-Za-z0-9]+$/.test(name) && !/\.md$/i.test(name);

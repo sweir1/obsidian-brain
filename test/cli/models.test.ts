@@ -726,6 +726,33 @@ describe('models fetch-seed', () => {
     } as Response) as unknown as typeof fetch;
   }
 
+  it('does not install a seed older than the bundled one', async () => {
+    mockFetch(JSON.stringify({
+      $schemaVersion: 2,
+      $generatedAt: 1,
+      models: { 'foo/bar': { maxTokens: 512, queryPrefix: null, documentPrefix: null } },
+    }));
+    const { stdout } = await runModels(['fetch-seed']);
+    const parsed = JSON.parse(stdout);
+    expect(parsed.wrote).toBe(false);
+    expect(parsed.olderThanBundled).toBe(true);
+    const { existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    expect(existsSync(join(tmpConfigDir, 'seed-models.json'))).toBe(false);
+  });
+
+  it('--check reports whether the download is older than the bundled seed', async () => {
+    mockFetch(JSON.stringify({
+      $schemaVersion: 2,
+      $generatedAt: 1,
+      models: { 'foo/bar': { maxTokens: 512, queryPrefix: null, documentPrefix: null } },
+    }));
+    const { stdout } = await runModels(['fetch-seed', '--check']);
+    const parsed = JSON.parse(stdout);
+    expect(parsed.olderThanBundled).toBe(true);
+    expect(parsed.generatedAt).toBe(new Date(1).toISOString());
+  });
+
   it('--check validates without writing to disk', async () => {
     mockFetch(JSON.stringify({
       $schemaVersion: 2,
@@ -745,7 +772,7 @@ describe('models fetch-seed', () => {
   it('writes the user-seed file when not in --check mode', async () => {
     mockFetch(JSON.stringify({
       $schemaVersion: 2,
-      $generatedAt: 1,
+      $generatedAt: Date.now() + 86_400_000, // newer than the bundled seed
       models: { 'foo/bar': { maxTokens: 512, queryPrefix: null, documentPrefix: null } },
     }));
     const { stdout } = await runModels(['fetch-seed']);

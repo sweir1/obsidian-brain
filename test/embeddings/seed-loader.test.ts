@@ -128,3 +128,61 @@ describe('seed-loader v1→v2 adapter', () => {
     expect(v2.maxTokens).toBe(8192);
   });
 });
+
+describe('choosing between a fetched seed and the bundled one', () => {
+  it('uses the fetched seed when it is at least as new', async () => {
+    const { chooseSeed } = await import('../../src/embeddings/seed-loader.js');
+    const user = { $generatedAt: 200 };
+    const bundled = { $generatedAt: 100 };
+    expect(chooseSeed(user, bundled)).toEqual({ seed: user, source: 'user' });
+    expect(chooseSeed({ $generatedAt: 100 }, bundled).source).toBe('user');
+  });
+
+  it('uses the bundled seed when the fetched one is older, so fetching never rolls data back', async () => {
+    const { chooseSeed } = await import('../../src/embeddings/seed-loader.js');
+    const bundled = { $generatedAt: 200 };
+    expect(chooseSeed({ $generatedAt: 100 }, bundled)).toEqual({ seed: bundled, source: 'bundled' });
+    expect(chooseSeed({}, bundled).source).toBe('bundled');
+  });
+
+  it('falls back to whichever exists', async () => {
+    const { chooseSeed } = await import('../../src/embeddings/seed-loader.js');
+    expect(chooseSeed(undefined, { $generatedAt: 1 }).source).toBe('bundled');
+    expect(chooseSeed({ $generatedAt: 1 }, undefined).source).toBe('user');
+    expect(chooseSeed(undefined, undefined)).toEqual({ seed: undefined, source: null });
+  });
+
+  it('loadSeed ignores an older fetched seed on disk', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = mkdtempSync(join(tmpdir(), 'ob-seed-choice-'));
+    const prior = process.env.OBSIDIAN_BRAIN_CONFIG_DIR;
+    process.env.OBSIDIAN_BRAIN_CONFIG_DIR = dir;
+    try {
+      writeFileSync(join(dir, 'seed-models.json'), JSON.stringify({
+        $schemaVersion: 2,
+        $generatedAt: 1,
+        models: { 'only/in-old-fetch': { maxTokens: 512, queryPrefix: null, documentPrefix: null } },
+      }));
+      const mod = await import('../../src/embeddings/seed-loader.js');
+      mod._resetSeedCache();
+      const seed = mod.loadSeed();
+      expect(seed.has('only/in-old-fetch')).toBe(false);
+      expect(seed.size).toBeGreaterThan(100);
+
+      writeFileSync(join(dir, 'seed-models.json'), JSON.stringify({
+        $schemaVersion: 2,
+        $generatedAt: Date.now() + 86_400_000,
+        models: { 'only/in-new-fetch': { maxTokens: 512, queryPrefix: null, documentPrefix: null } },
+      }));
+      mod._resetSeedCache();
+      expect(mod.loadSeed().has('only/in-new-fetch')).toBe(true);
+    } finally {
+      if (prior === undefined) delete process.env.OBSIDIAN_BRAIN_CONFIG_DIR;
+      else process.env.OBSIDIAN_BRAIN_CONFIG_DIR = prior;
+      (await import('../../src/embeddings/seed-loader.js'))._resetSeedCache();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

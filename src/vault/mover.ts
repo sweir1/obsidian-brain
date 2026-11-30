@@ -58,6 +58,13 @@ export async function moveNote(
   vaultPath: string,
   sourceRel: string,
   destinationRel: string,
+  /**
+   * Called synchronously the moment the file has been renamed, before
+   * anything else is awaited. `move_note` repoints the index here, so a
+   * background index pass can't run in between and find the note under
+   * neither name.
+   */
+  afterRename?: (oldRel: string, newRel: string) => void,
 ): Promise<MoveResult> {
   const { abs: resolvedSource } = resolveVaultPath(vaultPath, sourceRel, 'source');
 
@@ -89,6 +96,7 @@ export async function moveNote(
 
   await fs.mkdir(dirname(resolvedDest), { recursive: true });
   await fs.rename(resolvedSource, resolvedDest);
+  afterRename?.(sourceRel, destRelNorm);
 
   // Keep `frontmatter.title` in sync with the filename when it was tracking
   // the old basename. If the user set a custom title (anything other than
